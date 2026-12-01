@@ -1,0 +1,974 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { useApp } from '@/context/AppContext';
+import {
+  InstituteSettings,
+  BackupRecord,
+  UserProfile,
+  Student,
+} from '@/lib/types';
+import {
+  getOrInitSettings,
+  saveSettings,
+  listAllUsers,
+  updateUserPermissions,
+  listStudents,
+  listFees,
+  listAttendance,
+  listBackups,
+  createBackupSnapshot,
+  exportFullDatabaseJson,
+  restoreFromBackupJson,
+  readFileAsDataUrl,
+  triggerFileDownload,
+  formatTimestamp,
+  DEFAULT_INSTITUTE_SETTINGS,
+} from '@/lib/firestore-service';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from '@/lib/firebase';
+import {
+  Database,
+  Building,
+  Save,
+  Download,
+  Upload,
+  CheckCircle2,
+  ShieldCheck,
+  Server,
+  Layers,
+  Users,
+  Plus,
+  Trash2,
+  Languages,
+  AlertTriangle,
+  X,
+} from 'lucide-react';
+
+export const AdminSettings: React.FC = () => {
+  const {
+    t,
+    user,
+    refreshSettings,
+    setNotifyMessage,
+    setLanguage,
+  } = useApp();
+
+  const [formSettings, setFormSettings] = useState<InstituteSettings>({
+    ...DEFAULT_INSTITUTE_SETTINGS,
+    updatedAt: '',
+  });
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [studentsList, setStudentsList] = useState<Student[]>([]);
+  const [storageStats, setStorageStats] = useState({
+    totalStudents: 0,
+    totalFeeRecords: 0,
+    totalAttendance: 0,
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+
+  // Add class / batch inputs
+  const [newClassName, setNewClassName] = useState('');
+  const [newBatchName, setNewBatchName] = useState('');
+
+  // Pending JSON restore confirmation modal (no window.confirm)
+  const [pendingRestorePayload, setPendingRestorePayload] = useState<{
+    filename: string;
+    parsed: any;
+  } | null>(null);
+
+  const loadSettingsData = useCallback(async () => {
+    if (!user || user.role !== 'admin') return;
+    try {
+      setLoading(true);
+      const [loadedSettings, allUsers, stuList, feeList, attList, backupList] =
+        await Promise.all([
+          getOrInitSettings(true),
+          listAllUsers().catch(() => [] as UserProfile[]),
+          listStudents('admin', user.email),
+          listFees('admin', user.email),
+          listAttendance('admin', user.email),
+          listBackups().catch(() => [] as BackupRecord[]),
+        ]);
+
+      setFormSettings({
+        ...DEFAULT_INSTITUTE_SETTINGS,
+        ...loadedSettings,
+        classes: loadedSettings.classes || DEFAULT_INSTITUTE_SETTINGS.classes,
+        batches: loadedSettings.batches || DEFAULT_INSTITUTE_SETTINGS.batches,
+        feeStructures:
+          loadedSettings.feeStructures || DEFAULT_INSTITUTE_SETTINGS.feeStructures,
+      });
+      setUsersList(allUsers);
+      setStudentsList(stuList);
+      setStorageStats({
+        totalStudents: stuList.length,
+        totalFeeRecords: feeList.length,
+        totalAttendance: attList.length,
+      });
+      setBackups(backupList);
+    } catch (err) {
+      console.error('Failed to load admin settings', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    loadSettingsData();
+  }, [loadSettingsData]);
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsDataUrl(file, 250000);
+      setFormSettings((prev) => ({ ...prev, logoUrl: dataUrl }));
+      setNotifyMessage({ type: 'success', text: 'Institute logo uploaded (click Save Changes to persist)' });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Logo image too large (max 250KB)' });
+    }
+  };
+
+  const handleAddClass = () => {
+    const trimmed = newClassName.trim();
+    if (!trimmed) return;
+    const classId = `class-${Date.now().toString(36)}`;
+    const newClass = { id: classId, name: trimmed };
+    const newFeeStructure = {
+      id: `fs-${Date.now().toString(36)}`,
+      classId,
+      className: trimmed,
+      tuitionFeeMonthly: 3000,
+      examFee: 500,
+      studyMaterialFee: 1500,
+      admissionFee: 2000,
+    };
+    setFormSettings((prev) => ({
+      ...prev,
+      classes: [...prev.classes, newClass],
+      feeStructures: [...prev.feeStructures, newFeeStructure],
+    }));
+    setNewClassName('');
+  };
+
+  const handleRemoveClass = (classId: string) => {
+    if (formSettings.classes.length <= 1) {
+      setNotifyMessage({ type: 'error', text: 'At least one class must remain configured.' });
+      return;
+    }
+    setFormSettings((prev) => ({
+      ...prev,
+      classes: prev.classes.filter((c) => c.id !== classId),
+      feeStructures: prev.feeStructures.filter((fs) => fs.classId !== classId),
+    }));
+  };
+
+  const handleAddBatch = () => {
+    const trimmed = newBatchName.trim();
+    if (!trimmed) return;
+    const batchId = `batch-${Date.now().toString(36)}`;
+    setFormSettings((prev) => ({
+      ...prev,
+      batches: [...prev.batches, { id: batchId, name: trimmed }],
+    }));
+    setNewBatchName('');
+  };
+
+  const handleRemoveBatch = (batchId: string) => {
+    if (formSettings.batches.length <= 1) {
+      setNotifyMessage({ type: 'error', text: 'At least one batch must remain configured.' });
+      return;
+    }
+    setFormSettings((prev) => ({
+      ...prev,
+      batches: prev.batches.filter((b) => b.id !== batchId),
+    }));
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSavingSettings(true);
+      await saveSettings(formSettings);
+      await refreshSettings();
+      if (formSettings.defaultLanguage) {
+        setLanguage(formSettings.defaultLanguage);
+      }
+      setNotifyMessage({ type: 'success', text: 'Institute settings saved permanently to Firestore!' });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Error saving settings' });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleUserPermissionChange = async (
+    targetUser: UserProfile,
+    newRole: UserProfile['role'],
+    studentId: string
+  ) => {
+    if (!user) return;
+    if (targetUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      setNotifyMessage({ type: 'error', text: 'Primary owner account role cannot be modified.' });
+      return;
+    }
+    try {
+      await updateUserPermissions(targetUser, newRole, studentId, user.uid);
+      setUsersList((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole, studentId } : u))
+      );
+      setNotifyMessage({
+        type: 'success',
+        text: `Updated permissions for ${targetUser.name} (${newRole.toUpperCase()})`,
+      });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to update permissions' });
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    if (!user) return;
+    try {
+      setCreatingBackup(true);
+      await createBackupSnapshot(user.name);
+      setNotifyMessage({ type: 'success', text: t.backupSuccess });
+      await loadSettingsData();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Error creating backup snapshot' });
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    try {
+      const { json } = await exportFullDatabaseJson();
+      const filename = `eep_firestore_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      const dataUrl = 'data:application/json;charset=utf-8,' + encodeURIComponent(json);
+      triggerFileDownload(filename, dataUrl);
+      setNotifyMessage({ type: 'success', text: `Downloaded full database backup (${filename})` });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to export database JSON' });
+    }
+  };
+
+  const handleJsonFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(String(event.target?.result || ''));
+        setPendingRestorePayload({ filename: file.name, parsed });
+      } catch {
+        setNotifyMessage({ type: 'error', text: 'Invalid JSON backup file format' });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestorePayload || !user) return;
+    try {
+      setRestoringBackup(true);
+      await restoreFromBackupJson(pendingRestorePayload.parsed, user.uid);
+      setPendingRestorePayload(null);
+      await refreshSettings();
+      await loadSettingsData();
+      setNotifyMessage({ type: 'success', text: t.restoreSuccess });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Error restoring JSON backup' });
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="p-12 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200">
+        {t.loading}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+        <div>
+          <h2 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+            <span>{t.instituteSettings}</span>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-100 text-orange-700">
+              Cloud Firestore Active
+            </span>
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Configure institute branding, classes, batches, fee structures, user permissions, and database backups
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCreateBackup}
+            disabled={creatingBackup}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 shadow transition-all disabled:opacity-50"
+          >
+            <Database className="w-3.5 h-3.5 text-orange-400" />
+            <span>{creatingBackup ? 'Creating Snapshot...' : t.createBackupButton}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadBackup}
+            className="px-3.5 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download DB (.json)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Database Engine Status Banner */}
+      <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 shadow-md">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-orange-500/20 text-orange-400 border border-orange-500/30 flex items-center justify-center font-bold">
+              <Server className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Live & Persistent Firebase Firestore DB
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 mt-0.5 max-w-2xl">
+                All student admissions, permanent deletions, fees, attendance registers, homework submissions, and settings persist permanently in Cloud Firestore across logouts and restarts.
+              </p>
+            </div>
+          </div>
+
+          <div className="hidden sm:flex items-center gap-4 text-xs font-mono text-slate-300 bg-slate-950/60 p-2.5 rounded-xl border border-slate-800">
+            <div>
+              <span className="text-slate-500 text-[10px] block">Students</span>
+              <span className="font-bold text-white">{storageStats.totalStudents}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 text-[10px] block">Fees</span>
+              <span className="font-bold text-white">{storageStats.totalFeeRecords}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 text-[10px] block">Attendance</span>
+              <span className="font-bold text-white">{storageStats.totalAttendance}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Settings Form */}
+      <form onSubmit={handleSaveSettings} className="space-y-6">
+        {/* Section 1: Institute Branding & Logo */}
+        <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
+          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-4 flex items-center gap-2">
+            <Building className="w-4 h-4 text-orange-500" />
+            {t.instituteProfile}
+          </h3>
+
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200 mb-5">
+            {formSettings.logoUrl ? (
+              <img
+                src={formSettings.logoUrl}
+                alt="Institute Logo"
+                className="w-16 h-16 rounded-xl object-cover border-2 border-orange-500 bg-white"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-xl bg-slate-900 text-orange-400 flex items-center justify-center font-black text-lg border border-slate-700">
+                EEP
+              </div>
+            )}
+            <div className="flex-1 space-y-1.5">
+              <p className="text-xs font-bold text-slate-800">Official Institute Logo</p>
+              <p className="text-[11px] text-slate-500">
+                Displayed on the Header, Digital Student ID Cards, Fee Receipts, and Marksheets (PNG/JPG, max 250KB).
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <label className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Upload Logo</span>
+                  <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                </label>
+                {formSettings.logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setFormSettings((prev) => ({ ...prev, logoUrl: '' }))}
+                    className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold"
+                  >
+                    Remove Logo
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Institute Name</label>
+              <input
+                type="text"
+                required
+                value={formSettings.name}
+                onChange={(e) => setFormSettings({ ...formSettings, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tagline / Motto</label>
+              <input
+                type="text"
+                value={formSettings.tagline}
+                onChange={(e) => setFormSettings({ ...formSettings, tagline: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Director / Principal Name</label>
+              <input
+                type="text"
+                value={formSettings.principalName}
+                onChange={(e) => setFormSettings({ ...formSettings, principalName: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Registration Number</label>
+              <input
+                type="text"
+                value={formSettings.registrationNo}
+                onChange={(e) => setFormSettings({ ...formSettings, registrationNo: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Helpline Phone</label>
+              <input
+                type="text"
+                value={formSettings.phone}
+                onChange={(e) => setFormSettings({ ...formSettings, phone: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Alternate Phone</label>
+              <input
+                type="text"
+                value={formSettings.altPhone}
+                onChange={(e) => setFormSettings({ ...formSettings, altPhone: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Official Email</label>
+              <input
+                type="email"
+                value={formSettings.email}
+                onChange={(e) => setFormSettings({ ...formSettings, email: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Academic Session</label>
+              <input
+                type="text"
+                required
+                value={formSettings.currentSession}
+                onChange={(e) => setFormSettings({ ...formSettings, currentSession: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold text-orange-600"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Monthly Fee Deadline (Day)</label>
+              <input
+                type="number"
+                min={1}
+                max={31}
+                value={formSettings.feeDeadlineDay}
+                onChange={(e) =>
+                  setFormSettings({ ...formSettings, feeDeadlineDay: Number(e.target.value) || 10 })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                <Languages className="w-3.5 h-3.5 text-orange-500" /> Default App Language
+              </label>
+              <select
+                value={formSettings.defaultLanguage}
+                onChange={(e) =>
+                  setFormSettings({
+                    ...formSettings,
+                    defaultLanguage: e.target.value as 'en' | 'hi',
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+              >
+                <option value="en">English (Primary)</option>
+                <option value="hi">हिन्दी (Hindi)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">City</label>
+              <input
+                type="text"
+                value={formSettings.city}
+                onChange={(e) => setFormSettings({ ...formSettings, city: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Website</label>
+              <input
+                type="text"
+                value={formSettings.website}
+                onChange={(e) => setFormSettings({ ...formSettings, website: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block font-semibold text-slate-700 mb-1">Institute Campus Address</label>
+              <input
+                type="text"
+                value={formSettings.address}
+                onChange={(e) => setFormSettings({ ...formSettings, address: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-6 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={formSettings.whatsappAlertsEnabled}
+                onChange={(e) =>
+                  setFormSettings({ ...formSettings, whatsappAlertsEnabled: e.target.checked })
+                }
+                className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+              />
+              <span>Enable WhatsApp Quick Reminders</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={formSettings.smsGatewayEnabled}
+                onChange={(e) =>
+                  setFormSettings({ ...formSettings, smsGatewayEnabled: e.target.checked })
+                }
+                className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+              />
+              <span>Enable SMS Dispatch Triggers</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={formSettings.emailAlertsEnabled}
+                onChange={(e) =>
+                  setFormSettings({ ...formSettings, emailAlertsEnabled: e.target.checked })
+                }
+                className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+              />
+              <span>Enable Email Notification Links</span>
+            </label>
+          </div>
+        </div>
+
+        {/* Section 2: Classes & Batches Management */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <Layers className="w-4 h-4 text-orange-500" />
+              Manage Institute Classes
+            </h3>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="e.g., Class 12th - Commerce"
+                value={newClassName}
+                onChange={(e) => setNewClassName(e.target.value)}
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleAddClass}
+                className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5 text-orange-400" /> Add Class
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {formSettings.classes.map((cls) => (
+                <div
+                  key={cls.id}
+                  className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">{cls.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveClass(cls.id)}
+                    className="p-1 text-slate-400 hover:text-red-600"
+                    title="Remove Class"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <Layers className="w-4 h-4 text-orange-500" />
+              Manage Coaching Batches
+            </h3>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="e.g., Afternoon Batch C (02:00 PM - 04:00 PM)"
+                value={newBatchName}
+                onChange={(e) => setNewBatchName(e.target.value)}
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleAddBatch}
+                className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5 text-orange-400" /> Add Batch
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {formSettings.batches.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">{b.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveBatch(b.id)}
+                    className="p-1 text-slate-400 hover:text-red-600"
+                    title="Remove Batch"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Section 3: Fee Structures by Class */}
+        <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
+          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-4 flex items-center gap-2">
+            <Layers className="w-4 h-4 text-orange-500" />
+            Class-wise Fee Structures
+          </h3>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px]">
+                <tr>
+                  <th className="py-2.5 px-3">Class Name</th>
+                  <th className="py-2.5 px-3">Monthly Tuition ({formSettings.currencySymbol})</th>
+                  <th className="py-2.5 px-3">Exam / Test Series ({formSettings.currencySymbol})</th>
+                  <th className="py-2.5 px-3">Study Material ({formSettings.currencySymbol})</th>
+                  <th className="py-2.5 px-3">Admission Fee ({formSettings.currencySymbol})</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {formSettings.feeStructures.map((fs, idx) => (
+                  <tr key={fs.id}>
+                    <td className="py-2.5 px-3 font-bold text-slate-900">{fs.className}</td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="number"
+                        min={0}
+                        value={fs.tuitionFeeMonthly}
+                        onChange={(e) => {
+                          const updated = [...formSettings.feeStructures];
+                          updated[idx] = { ...updated[idx], tuitionFeeMonthly: Number(e.target.value) };
+                          setFormSettings({ ...formSettings, feeStructures: updated });
+                        }}
+                        className="w-24 px-2 py-1 rounded border border-slate-300 font-bold text-orange-600"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="number"
+                        min={0}
+                        value={fs.examFee}
+                        onChange={(e) => {
+                          const updated = [...formSettings.feeStructures];
+                          updated[idx] = { ...updated[idx], examFee: Number(e.target.value) };
+                          setFormSettings({ ...formSettings, feeStructures: updated });
+                        }}
+                        className="w-24 px-2 py-1 rounded border border-slate-300 font-medium"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="number"
+                        min={0}
+                        value={fs.studyMaterialFee}
+                        onChange={(e) => {
+                          const updated = [...formSettings.feeStructures];
+                          updated[idx] = { ...updated[idx], studyMaterialFee: Number(e.target.value) };
+                          setFormSettings({ ...formSettings, feeStructures: updated });
+                        }}
+                        className="w-24 px-2 py-1 rounded border border-slate-300 font-medium"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="number"
+                        min={0}
+                        value={fs.admissionFee}
+                        onChange={(e) => {
+                          const updated = [...formSettings.feeStructures];
+                          updated[idx] = { ...updated[idx], admissionFee: Number(e.target.value) };
+                          setFormSettings({ ...formSettings, feeStructures: updated });
+                        }}
+                        className="w-24 px-2 py-1 rounded border border-slate-300 font-medium"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 shadow-lg shadow-orange-600/20 transition-all disabled:opacity-50"
+          >
+            <Save className="w-4 h-4" />
+            <span>{savingSettings ? 'Saving Settings...' : t.save}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Section 4: User Permissions & Role Assignment */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
+        <div className="mb-4 pb-3 border-b border-slate-100">
+          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-orange-500" />
+            User Permissions & Role Access Control
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Approve pending Google logins or assign Admin / Student / Parent access roles and link accounts to Student IDs
+          </p>
+        </div>
+
+        {usersList.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">No signed-in user accounts found yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px]">
+                <tr>
+                  <th className="py-2.5 px-3">User Name & Email</th>
+                  <th className="py-2.5 px-3">Role Permission</th>
+                  <th className="py-2.5 px-3">Linked Student Record</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {usersList.map((u) => {
+                  const isOwner = u.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+                  return (
+                    <tr key={u.uid} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-slate-400" />
+                          <span>{u.name}</span>
+                          {isOwner && (
+                            <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[9px] font-black uppercase">
+                              Owner
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 font-mono">{u.email}</p>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <select
+                          disabled={isOwner}
+                          value={u.role}
+                          onChange={(e) =>
+                            handleUserPermissionChange(
+                              u,
+                              e.target.value as UserProfile['role'],
+                              u.studentId || ''
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-xs disabled:opacity-60"
+                        >
+                          <option value="pending">Pending Approval</option>
+                          <option value="student">Student</option>
+                          <option value="parent">Parent</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <select
+                          disabled={isOwner || u.role === 'admin'}
+                          value={u.studentId || ''}
+                          onChange={(e) =>
+                            handleUserPermissionChange(u, u.role, e.target.value)
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs max-w-xs disabled:opacity-50"
+                        >
+                          <option value="">-- No Student Linked --</option>
+                          {studentsList.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.id})
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Section 5: Database Backups & Snapshots History */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <Database className="w-4 h-4 text-orange-500" />
+              {t.databaseBackups}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Export full Firestore JSON backups, restore from backup files, and audit snapshot history
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Restore from JSON File</span>
+              <input type="file" accept=".json" onChange={handleJsonFilePick} className="hidden" />
+            </label>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {backups.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">
+              No snapshot logs recorded yet. Click &quot;{t.createBackupButton}&quot; above to record one.
+            </p>
+          ) : (
+            backups.map((bk) => (
+              <div
+                key={bk.id}
+                className="p-3.5 rounded-xl border border-slate-100 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-slate-900">{bk.filename}</span>
+                    <span className="text-[10px] text-slate-400">
+                      ({Math.max(1, Math.round(bk.sizeBytes / 1024))} KB)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Created: {new Date(formatTimestamp(bk.createdAt)).toLocaleString()} by {bk.createdBy} • Students:{' '}
+                    {bk.recordCounts?.students || 0} • Fees: {bk.recordCounts?.fees || 0} • Attendance:{' '}
+                    {bk.recordCounts?.attendance || 0}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadBackup}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 self-start sm:self-center"
+                >
+                  <Download className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Export Live JSON</span>
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Restore JSON Confirmation Modal */}
+      {pendingRestorePayload && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-600">
+                <AlertTriangle className="w-5 h-5" />
+                <h3 className="text-base font-bold text-slate-900">Confirm JSON Database Restore</h3>
+              </div>
+              <button
+                onClick={() => setPendingRestorePayload(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              You are about to import records from <strong className="font-mono">{pendingRestorePayload.filename}</strong> into Cloud Firestore. Existing documents with matching IDs will be updated.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingRestorePayload(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={handleConfirmRestore}
+                className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {restoringBackup ? 'Restoring...' : 'Confirm & Restore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

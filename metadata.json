@@ -1,0 +1,6 @@
+{
+  "name": "Expert Education Point - Coaching Management System",
+  "description": "Comprehensive coaching institute management platform with role-based portals for Admin, Students, and Parents, featuring attendance, fee management, digital ID cards, study materials, homework, and bilingual support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
