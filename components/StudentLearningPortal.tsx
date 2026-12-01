@@ -61,6 +61,7 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
 
   const [activeSubTab, setActiveSubTab] = useState<'overview' | 'timetable' | 'materials' | 'quizzes' | 'results'>('overview');
   const [students, setStudents] = useState<Student[]>([]);
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(linkedStudent?.id || '');
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(linkedStudent);
   const [selectedClassId, setSelectedClassId] = useState<string>(
     linkedStudent?.classId || settings.classes[0]?.id || 'class-10'
@@ -144,10 +145,14 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
 
       setStudents(stuList);
       const activeStu =
-        selectedStudent && stuList.some((s) => s.id === selectedStudent.id)
-          ? stuList.find((s) => s.id === selectedStudent.id)!
-          : linkedStudent || stuList[0] || null;
+        (selectedStudentId && stuList.find((s) => s.id === selectedStudentId)) ||
+        (linkedStudent && stuList.find((s) => s.id === linkedStudent.id)) ||
+        stuList[0] ||
+        null;
       setSelectedStudent(activeStu);
+      if (activeStu && activeStu.id !== selectedStudentId) {
+        setSelectedStudentId(activeStu.id);
+      }
 
       const clsId = user.role === 'admin' ? selectedClassId : activeStu?.classId || settings.classes[0]?.id || 'class-10';
       if (activeStu && user.role !== 'admin') setSelectedClassId(activeStu.classId);
@@ -170,7 +175,7 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [user, linkedStudent, selectedClassId, settings.classes, selectedStudent, resultForm.studentId]);
+  }, [user, linkedStudent?.id, selectedClassId, selectedStudentId]);
 
   useEffect(() => {
     loadData();
@@ -375,6 +380,7 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
                 value={selectedStudent?.id || ''}
                 onChange={(e) => {
                   const found = students.find((s) => s.id === e.target.value) || null;
+                  setSelectedStudentId(found?.id || '');
                   setSelectedStudent(found);
                   if (found) setSelectedClassId(found.classId);
                 }}

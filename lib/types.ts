@@ -17,8 +17,8 @@ export interface RoleInvite {
   id: string;
   email: string;
   role: 'student' | 'parent';
-  studentId: string;
-  studentName: string;
+  studentId?: string;
+  studentName?: string;
   createdBy: string;
   createdAt?: any;
 }
@@ -333,5 +333,16 @@ export interface BackupRecord {
     announcements: number;
     quizzes: number;
   };
+  createdAt: any;
+}
+
+export interface LoginAttempt {
+  id: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  outcome: 'admin' | 'admin_via_id' | 'student' | 'parent' | 'pending';
+  attemptedAdminId: boolean;
+  adminIdValid: boolean;
   createdAt: any;
 }

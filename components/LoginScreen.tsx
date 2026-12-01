@@ -18,19 +18,35 @@ import {
   CheckCircle2,
   ArrowRight,
   Lock,
+  KeyRound,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 export const LoginScreen: React.FC = () => {
-  const { signInWithGoogle, user, logout, refreshProfile, t, language, toggleLanguage, settings } = useApp();
+  const {
+    signInWithGoogle,
+    applyAdminId,
+    user,
+    logout,
+    refreshProfile,
+    t,
+    language,
+    toggleLanguage,
+    settings,
+  } = useApp();
 
+  const [adminId, setAdminId] = useState('');
+  const [showAdminId, setShowAdminId] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setError(null);
     setIsSubmitting(true);
     try {
-      const res = await signInWithGoogle();
+      const res = await signInWithGoogle(adminId);
       if (!res.success) {
         setError(res.message || 'Sign-in failed. Please try again.');
       }
@@ -41,7 +57,25 @@ export const LoginScreen: React.FC = () => {
     }
   };
 
-  // If authenticated with Google, but role is still 'pending' (not yet linked by Admin)
+  const handleApplyAdminId = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminId.trim()) {
+      setError('Please enter an Admin ID first.');
+      return;
+    }
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const res = await applyAdminId(adminId);
+      if (!res.success) {
+        setError(res.message || 'Admin ID did not match.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // If authenticated with Google, but role is still 'pending'
   if (user && user.role === 'pending') {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex flex-col justify-center items-center p-4">
@@ -56,11 +90,56 @@ export const LoginScreen: React.FC = () => {
             </p>
           </div>
 
+          {error && (
+            <div className="p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-200 text-xs flex items-center gap-2 text-left">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
           <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-left text-xs text-slate-300 space-y-2">
-            <p className="font-bold text-white">How to activate your Student or Parent Portal:</p>
-            <p>1. Ask the Institute Administrator to register your email (<span className="text-orange-300 font-mono">{user.email}</span>) in Student Management or User Permissions.</p>
-            <p>2. Once added, click <strong>Refresh Access</strong> below to enter your authorized portal.</p>
+            <p className="font-bold text-white">Portal Access Status:</p>
+            <p>
+              1. The Institute Administrator has been notified of your login attempt.
+            </p>
+            <p>
+              2. If the Administrator reserves your email (<span className="text-orange-300 font-mono">{user.email}</span>) as a Student or Parent, click <strong>Refresh Access</strong> to enter immediately.
+            </p>
           </div>
+
+          <form onSubmit={handleApplyAdminId} className="space-y-2 text-left pt-1">
+            <label htmlFor="pending-admin-id" className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+              Have an Admin ID?
+            </label>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  id="pending-admin-id"
+                  type={showAdminId ? 'text' : 'password'}
+                  value={adminId}
+                  onChange={(e) => setAdminId(e.target.value)}
+                  placeholder="Enter Admin ID"
+                  className="w-full pl-9 pr-9 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminId((s) => !s)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  aria-label="Toggle Admin ID visibility"
+                >
+                  {showAdminId ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-orange-400 text-xs font-bold disabled:opacity-50"
+              >
+                Verify
+              </button>
+            </div>
+          </form>
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
@@ -133,7 +212,7 @@ export const LoginScreen: React.FC = () => {
                     <span>{t.adminPortal}</span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Admissions, permanent ID management, fee billing & receipts, attendance register, and Firestore DB backups.
+                    Admissions, permanent ID management, email reservations, fee billing & receipts, and Firestore DB backups.
                   </p>
                 </div>
 
@@ -177,12 +256,12 @@ export const LoginScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Secure Google Sign-In Card */}
-          <div className="lg:col-span-5 bg-slate-900/90 backdrop-blur-xl py-8 px-6 sm:px-8 shadow-2xl rounded-2xl border border-slate-800">
-            <div className="text-center mb-6">
+          {/* Right: Secure Sign-In Card with Admin ID Gate */}
+          <div className="lg:col-span-5 bg-slate-900/90 backdrop-blur-xl py-7 px-6 sm:px-8 shadow-2xl rounded-2xl border border-slate-800">
+            <div className="text-center mb-5">
               <h2 className="text-lg font-black text-white">Portal Sign In</h2>
               <p className="text-xs text-slate-400 mt-1">
-                Sign in with your verified Google account to access your authorized Admin, Student, or Parent portal.
+                Enter an Admin ID for Administrator login, or leave blank for Student / Parent reserved email access.
               </p>
             </div>
 
@@ -193,33 +272,63 @@ export const LoginScreen: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={isSubmitting}
-              className="w-full flex items-center justify-center gap-3 py-3.5 px-4 rounded-xl shadow-lg text-sm font-bold text-slate-900 bg-white hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-500 transition-all disabled:opacity-50"
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-              </svg>
-              <span>{isSubmitting ? t.loading : 'Continue with Google'}</span>
-              <ArrowRight className="w-4 h-4 text-orange-600" />
-            </button>
+            <form onSubmit={handleGoogleSignIn} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="admin-id-input"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5"
+                >
+                  Admin ID <span className="text-slate-500 font-normal normal-case">(Optional — Administrators only)</span>
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-orange-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="admin-id-input"
+                    type={showAdminId ? 'text' : 'password'}
+                    value={adminId}
+                    onChange={(e) => setAdminId(e.target.value)}
+                    placeholder="Enter Admin ID (leave empty for Student/Parent)"
+                    autoComplete="off"
+                    className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminId((s) => !s)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    aria-label="Toggle Admin ID visibility"
+                  >
+                    {showAdminId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full flex items-center justify-center gap-3 py-3.5 px-4 rounded-xl shadow-lg text-sm font-bold text-slate-900 bg-white hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-500 transition-all disabled:opacity-50"
+              >
+                <svg className="w-5 h-5" viewBox="0 0 24 24">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                  <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                </svg>
+                <span>{isSubmitting ? t.loading : 'Continue with Google'}</span>
+                <ArrowRight className="w-4 h-4 text-orange-600" />
+              </button>
+            </form>
 
             <div className="mt-6 pt-5 border-t border-slate-800 space-y-2.5 text-[11px] text-slate-400">
               <div className="flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                 <p>
-                  <strong className="text-slate-200">Zero Mock Accounts:</strong> All example student, parent, and admin accounts have been removed. Data is stored securely in Cloud Firestore.
+                  <strong className="text-slate-200">Admin ID & Alerts:</strong> Entering the valid Admin ID grants Administrator access. Every login attempt notifies Admins in real time.
                 </p>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <p>
-                  <strong className="text-slate-200">Role-Based Routing:</strong> Admins receive full institute control; Students and Parents are automatically routed via their registered email.
+                  <strong className="text-slate-200">Reserved Email Auto-Login:</strong> Students and Parents whose emails are reserved by Admin sign in directly without needing approval.
                 </p>
               </div>
             </div>

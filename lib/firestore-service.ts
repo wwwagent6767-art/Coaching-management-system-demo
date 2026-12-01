@@ -31,6 +31,8 @@ import {
   ActivityLog,
   BackupRecord,
   UserProfile,
+  RoleInvite,
+  LoginAttempt,
 } from './types';
 
 // Clean undefined fields before Firestore writes
@@ -220,6 +222,17 @@ export async function listStudents(role: string, userEmail: string): Promise<Stu
     return [];
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function getStudentById(studentId: string): Promise<Student | null> {
+  if (!studentId) return null;
+  const path = `students/${studentId}`;
+  try {
+    const snap = await getDoc(doc(db, 'students', studentId));
+    return snap.exists() ? (snap.data() as Student) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -1143,3 +1156,177 @@ export async function restoreFromBackupJson(parsed: any, actorUid: string): Prom
 
   await batch.commit();
 }
+
+// =========================================================================
+// Email Reservations (Invites) & Login Attempt Notifications
+// =========================================================================
+export async function listRoleInvites(): Promise<RoleInvite[]> {
+  const path = 'invites';
+  try {
+    const snap = await getDocs(collection(db, path));
+    const list = snap.docs.map((d) => d.data() as RoleInvite);
+    list.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function reserveEmailAddress(params: {
+  email: string;
+  role: 'student' | 'parent';
+  studentId?: string;
+  studentName?: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<RoleInvite> {
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 200);
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid email address');
+  }
+  const safeSlug = cleanEmail.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 80);
+  const inviteId = `inv-res-${safeSlug}`;
+  const path = `invites/${inviteId}`;
+
+  try {
+    const payload = {
+      id: inviteId,
+      email: cleanEmail,
+      role: params.role,
+      studentId: (params.studentId || '').trim(),
+      studentName: (params.studentName || '').trim().slice(0, 120),
+      createdBy: params.actorUid,
+      createdAt: serverTimestamp(),
+    };
+
+    await setDoc(doc(db, 'invites', inviteId), payload);
+
+    // If a student record is linked, sync email/parentEmail if missing so queries match
+    if (params.studentId) {
+      try {
+        const stuRef = doc(db, 'students', params.studentId);
+        const stuSnap = await getDoc(stuRef);
+        if (stuSnap.exists()) {
+          const stu = stuSnap.data() as Student;
+          if (params.role === 'student' && !stu.email) {
+            await updateDoc(stuRef, { email: cleanEmail, updatedAt: serverTimestamp() });
+          } else if (params.role === 'parent' && !stu.parentEmail) {
+            await updateDoc(stuRef, { parentEmail: cleanEmail, updatedAt: serverTimestamp() });
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    // If user already signed in earlier and is currently pending, upgrade them immediately
+    try {
+      const userSnap = await getDocs(
+        query(collection(db, 'users'), where('email', '==', cleanEmail))
+      );
+      for (const uDoc of userSnap.docs) {
+        const uData = uDoc.data() as UserProfile;
+        if (uData.role === 'pending') {
+          await updateDoc(uDoc.ref, {
+            role: params.role,
+            studentId: params.studentId || '',
+            inviteId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    await logActivity(
+      'system',
+      `Reserved Email: ${cleanEmail}`,
+      `Auto-login role set to ${params.role.toUpperCase()}${params.studentName ? ` (${params.studentName})` : ''}`,
+      params.actorName
+    );
+
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteRoleInvite(inviteId: string): Promise<void> {
+  const path = `invites/${inviteId}`;
+  try {
+    await deleteDoc(doc(db, 'invites', inviteId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function recordLoginAttemptAndNotifyAdmins(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  outcome: LoginAttempt['outcome'];
+  attemptedAdminId: boolean;
+  adminIdValid: boolean;
+}): Promise<void> {
+  const attemptId = generateSafeId('login');
+  const notifId = generateSafeId('notif');
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 200);
+  const safeName = (params.displayName || cleanEmail.split('@')[0] || 'User').slice(0, 120);
+
+  const outcomeLabels: Record<LoginAttempt['outcome'], string> = {
+    admin_via_id: 'Administrator (Unlocked via Admin ID)',
+    admin: 'Administrator',
+    student: 'Student (Auto-Approved via Reserved Email)',
+    parent: 'Parent (Auto-Approved via Reserved Email)',
+    pending: 'Pending Verification (Unreserved Email)',
+  };
+
+  try {
+    await setDoc(doc(db, 'loginAttempts', attemptId), {
+      id: attemptId,
+      uid: params.uid,
+      email: cleanEmail,
+      displayName: safeName,
+      outcome: params.outcome,
+      attemptedAdminId: params.attemptedAdminId,
+      adminIdValid: params.adminIdValid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Login attempt log write error:', err);
+  }
+
+  try {
+    const adminIdNote =
+      params.attemptedAdminId && !params.adminIdValid
+        ? ' • Entered non-matching Admin ID (fell back to standard login)'
+        : '';
+    await setDoc(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientRole: 'admin',
+      recipientEmail: '',
+      title: `Login Try: ${safeName} (${cleanEmail})`,
+      message: `Outcome: ${outcomeLabels[params.outcome]}${adminIdNote}`,
+      type: 'system',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Admin login notification write error:', err);
+  }
+}
+
+export async function listLoginAttempts(): Promise<LoginAttempt[]> {
+  const path = 'loginAttempts';
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc')));
+    return snap.docs.slice(0, 40).map((d) => d.data() as LoginAttempt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+

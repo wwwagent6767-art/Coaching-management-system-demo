@@ -36,6 +36,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   const { user, linkedStudent, settings, setNotifyMessage } = useApp();
 
   const [students, setStudents] = useState<Student[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState<string>(linkedStudent?.id || '');
   const [child, setChild] = useState<Student | null>(linkedStudent);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
@@ -64,10 +65,14 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
       setStudents(stuList);
       const activeChild =
-        child && stuList.some((s) => s.id === child.id)
-          ? stuList.find((s) => s.id === child.id)!
-          : linkedStudent || stuList[0] || null;
+        (selectedChildId && stuList.find((s) => s.id === selectedChildId)) ||
+        (linkedStudent && stuList.find((s) => s.id === linkedStudent.id)) ||
+        stuList[0] ||
+        null;
       setChild(activeChild);
+      if (activeChild && activeChild.id !== selectedChildId) {
+        setSelectedChildId(activeChild.id);
+      }
 
       const childFees = activeChild ? feeList.filter((f) => f.studentId === activeChild.id) : [];
       const childAtt = activeChild ? attList.filter((a) => a.studentId === activeChild.id) : [];
@@ -91,7 +96,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [user, linkedStudent, child]);
+  }, [user, linkedStudent?.id, selectedChildId]);
 
   useEffect(() => {
     loadParentDashboard();
@@ -139,7 +144,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             <span className="font-bold text-slate-500 uppercase">Preview Parent Portal For Child:</span>
             <select
               value={child?.id || ''}
-              onChange={(e) => setChild(students.find((s) => s.id === e.target.value) || null)}
+              onChange={(e) => {
+                setSelectedChildId(e.target.value);
+                setChild(students.find((s) => s.id === e.target.value) || null);
+              }}
               className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
             >
               {students.map((s) => (

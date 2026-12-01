@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -18,6 +18,7 @@ import {
   getDocs,
   onSnapshot,
   serverTimestamp,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -33,12 +34,15 @@ import {
   Student,
   InstituteSettings,
   InAppNotification,
+  LoginAttempt,
 } from '@/lib/types';
 import {
   getOrInitSettings,
   DEFAULT_INSTITUTE_SETTINGS,
   markNotificationRead,
   listStudents,
+  getStudentById,
+  recordLoginAttemptAndNotifyAdmins,
 } from '@/lib/firestore-service';
 import { translations, Language } from '@/lib/translations';
 
@@ -51,7 +55,8 @@ interface AppContextType {
   t: (typeof translations)['en'];
   setLanguage: (lang: Language) => void;
   toggleLanguage: () => void;
-  signInWithGoogle: () => Promise<{ success: boolean; message?: string }>;
+  signInWithGoogle: (adminId?: string) => Promise<{ success: boolean; message?: string }>;
+  applyAdminId: (adminId: string) => Promise<{ success: boolean; message?: string }>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshSettings: () => Promise<void>;
@@ -80,13 +85,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [notifyMessage, setNotifyMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [notifyMessage, setNotifyMessage] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+
+  const pendingAdminIdRef = useRef<string>('');
+  const isInteractiveSignInRef = useRef<boolean>(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const initialNotifsLoadedRef = useRef<boolean>(false);
 
   const t = translations[language];
 
   useEffect(() => {
     if (notifyMessage) {
-      const timer = setTimeout(() => setNotifyMessage(null), 4000);
+      const timer = setTimeout(() => setNotifyMessage(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [notifyMessage]);
@@ -99,125 +112,230 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const syncUserProfile = useCallback(async (fbUser: FirebaseUser) => {
-    const email = (fbUser.email || '').toLowerCase();
-    const uid = fbUser.uid;
-    const isBootAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && fbUser.emailVerified;
-
+  const verifyAdminIdOnServer = async (adminId: string): Promise<boolean> => {
+    const trimmed = adminId.trim();
+    if (!trimmed) return false;
     try {
-      // Check if admin marker exists
-      let hasAdminDoc = false;
+      const res = await fetch('/api/auth/verify-admin-id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminId: trimmed }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      return Boolean(data?.valid);
+    } catch {
+      return false;
+    }
+  };
+
+  const syncUserProfile = useCallback(
+    async (fbUser: FirebaseUser, adminIdInput: string = '', recordLoginTry: boolean = false) => {
+      const email = (fbUser.email || '').toLowerCase();
+      const uid = fbUser.uid;
+      const isBootAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && fbUser.emailVerified;
+      const cleanAdminId = adminIdInput.trim();
+      const attemptedAdminId = cleanAdminId.length > 0;
+      const adminIdValid = attemptedAdminId ? await verifyAdminIdOnServer(cleanAdminId) : false;
+
       try {
-        const adminSnap = await getDoc(doc(db, 'admins', uid));
-        hasAdminDoc = adminSnap.exists();
-      } catch {
-        hasAdminDoc = false;
-      }
-
-      if (isBootAdmin && !hasAdminDoc) {
+        // Check if admin marker exists
+        let hasAdminDoc = false;
         try {
-          await setDoc(doc(db, 'admins', uid), {
-            uid,
-            email,
-            assignedBy: 'system',
-            createdAt: serverTimestamp(),
-          });
-          hasAdminDoc = true;
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
-        }
-      }
-
-      const userRef = doc(db, 'users', uid);
-      let userSnap = await getDoc(userRef);
-      let profile: UserProfile;
-
-      // Look up any pending email invite
-      const findInvite = async () => {
-        try {
-          const invQuery = query(collection(db, 'invites'), where('email', '==', email));
-          const invSnap = await getDocs(invQuery);
-          return invSnap.docs.length > 0 ? invSnap.docs[0].data() : null;
+          const adminSnap = await getDoc(doc(db, 'admins', uid));
+          hasAdminDoc = adminSnap.exists();
         } catch {
-          return null;
+          hasAdminDoc = false;
         }
-      };
 
-      if (!userSnap.exists()) {
-        const invite = !isBootAdmin && !hasAdminDoc ? await findInvite() : null;
-        const assignedRole: UserProfile['role'] =
-          isBootAdmin || hasAdminDoc
-            ? 'admin'
-            : invite
-            ? (invite.role as 'student' | 'parent')
-            : 'pending';
-
-        const newProfilePayload = {
-          uid,
-          name: (fbUser.displayName || email.split('@')[0] || 'User').slice(0, 120),
-          email,
-          role: assignedRole,
-          studentId: invite?.studentId || '',
-          inviteId: invite?.id || '',
-          phone: fbUser.phoneNumber || '',
-          photoUrl: fbUser.photoURL || '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-
-        await setDoc(userRef, newProfilePayload);
-        userSnap = await getDoc(userRef);
-        profile = userSnap.data() as UserProfile;
-      } else {
-        profile = userSnap.data() as UserProfile;
-
-        // Upgrade bootstrapped admin if needed
-        if ((isBootAdmin || hasAdminDoc) && profile.role !== 'admin') {
-          await updateDoc(userRef, {
-            role: 'admin',
-            updatedAt: serverTimestamp(),
-          });
-          profile = { ...profile, role: 'admin' };
-        } else if (profile.role === 'pending') {
-          // Check if Admin created an invite since last login
-          const invite = await findInvite();
-          if (invite) {
-            await updateDoc(userRef, {
-              role: invite.role,
-              studentId: invite.studentId,
-              inviteId: invite.id,
-              updatedAt: serverTimestamp(),
+        if (isBootAdmin && !hasAdminDoc) {
+          try {
+            await setDoc(doc(db, 'admins', uid), {
+              uid,
+              email,
+              assignedBy: 'system',
+              createdAt: serverTimestamp(),
             });
-            profile = {
-              ...profile,
-              role: invite.role,
-              studentId: invite.studentId,
-              inviteId: invite.id,
-            };
+            hasAdminDoc = true;
+          } catch (err) {
+            handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
           }
         }
-      }
 
-      setUser(profile);
+        const userRef = doc(db, 'users', uid);
+        let userSnap = await getDoc(userRef);
+        let profile: UserProfile;
 
-      // Load institute settings
-      const loadedSettings = await getOrInitSettings(profile.role === 'admin');
-      setSettings(loadedSettings);
-      if (!localStorage.getItem('eep_lang') && (loadedSettings.defaultLanguage === 'en' || loadedSettings.defaultLanguage === 'hi')) {
-        setLanguageState(loadedSettings.defaultLanguage);
-      }
+        // If Admin ID is valid, atomically grant admin marker + user profile admin role
+        if (adminIdValid) {
+          const batch = writeBatch(db);
+          if (!hasAdminDoc) {
+            batch.set(doc(db, 'admins', uid), {
+              uid,
+              email,
+              assignedBy: 'admin_id',
+              adminKey: cleanAdminId,
+              createdAt: serverTimestamp(),
+            });
+          }
 
-      // Load linked student if student or parent
-      if (profile.role === 'student' || profile.role === 'parent') {
-        const matched = await listStudents(profile.role, email);
-        setLinkedStudent(matched.length > 0 ? matched[0] : null);
-      } else {
-        setLinkedStudent(null);
+          if (!userSnap.exists()) {
+            batch.set(userRef, {
+              uid,
+              name: (fbUser.displayName || email.split('@')[0] || 'Administrator').slice(0, 120),
+              email,
+              role: 'admin',
+              studentId: '',
+              inviteId: '',
+              phone: fbUser.phoneNumber || '',
+              photoUrl: fbUser.photoURL || '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (userSnap.data().role !== 'admin') {
+            batch.update(userRef, {
+              role: 'admin',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          await batch.commit();
+          hasAdminDoc = true;
+          userSnap = await getDoc(userRef);
+          profile = userSnap.data() as UserProfile;
+        } else {
+          // Standard login flow ("else, same thing")
+          const findInvite = async () => {
+            try {
+              const invQuery = query(collection(db, 'invites'), where('email', '==', email));
+              const invSnap = await getDocs(invQuery);
+              return invSnap.docs.length > 0 ? invSnap.docs[0].data() : null;
+            } catch {
+              return null;
+            }
+          };
+
+          if (!userSnap.exists()) {
+            const invite = !isBootAdmin && !hasAdminDoc ? await findInvite() : null;
+            const assignedRole: UserProfile['role'] =
+              isBootAdmin || hasAdminDoc
+                ? 'admin'
+                : invite
+                ? (invite.role as 'student' | 'parent')
+                : 'pending';
+
+            const newProfilePayload = {
+              uid,
+              name: (fbUser.displayName || email.split('@')[0] || 'User').slice(0, 120),
+              email,
+              role: assignedRole,
+              studentId: invite?.studentId || '',
+              inviteId: invite?.id || '',
+              phone: fbUser.phoneNumber || '',
+              photoUrl: fbUser.photoURL || '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+
+            await setDoc(userRef, newProfilePayload);
+            userSnap = await getDoc(userRef);
+            profile = userSnap.data() as UserProfile;
+          } else {
+            profile = userSnap.data() as UserProfile;
+
+            if ((isBootAdmin || hasAdminDoc) && profile.role !== 'admin') {
+              await updateDoc(userRef, {
+                role: 'admin',
+                updatedAt: serverTimestamp(),
+              });
+              profile = { ...profile, role: 'admin' };
+            } else if (profile.role === 'pending') {
+              // Auto-login if Admin reserved this email address
+              const invite = await findInvite();
+              if (invite) {
+                await updateDoc(userRef, {
+                  role: invite.role,
+                  studentId: invite.studentId || '',
+                  inviteId: invite.id,
+                  updatedAt: serverTimestamp(),
+                });
+                profile = {
+                  ...profile,
+                  role: invite.role,
+                  studentId: invite.studentId || '',
+                  inviteId: invite.id,
+                };
+              }
+            }
+          }
+        }
+
+        // Notify admins on every interactive login try
+        if (recordLoginTry) {
+          const outcome: LoginAttempt['outcome'] = adminIdValid
+            ? 'admin_via_id'
+            : profile.role === 'admin'
+            ? 'admin'
+            : profile.role === 'student'
+            ? 'student'
+            : profile.role === 'parent'
+            ? 'parent'
+            : 'pending';
+
+          await recordLoginAttemptAndNotifyAdmins({
+            uid,
+            email,
+            displayName: profile.name,
+            outcome,
+            attemptedAdminId,
+            adminIdValid,
+          });
+
+          if (adminIdValid) {
+            setNotifyMessage({
+              type: 'success',
+              text: 'Admin ID verified! Signed in as Administrator.',
+            });
+          } else if (attemptedAdminId && !adminIdValid) {
+            setNotifyMessage({
+              type: 'info',
+              text: 'Admin ID did not match — continued with standard account login.',
+            });
+          }
+        }
+
+        setUser(profile);
+
+        // Load institute settings
+        const loadedSettings = await getOrInitSettings(profile.role === 'admin');
+        setSettings(loadedSettings);
+        if (
+          !localStorage.getItem('eep_lang') &&
+          (loadedSettings.defaultLanguage === 'en' || loadedSettings.defaultLanguage === 'hi')
+        ) {
+          setLanguageState(loadedSettings.defaultLanguage);
+        }
+
+        // Load linked student if student or parent
+        if (profile.role === 'student' || profile.role === 'parent') {
+          let matched = await listStudents(profile.role, email);
+          if (matched.length === 0 && profile.studentId) {
+            const byId = await getStudentById(profile.studentId);
+            if (byId) matched = [byId];
+          }
+          setLinkedStudent(matched.length > 0 ? matched[0] : null);
+        } else {
+          setLinkedStudent(null);
+        }
+
+        return { adminIdValid, profile };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        throw err;
       }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
@@ -227,13 +345,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLinkedStudent(null);
         setNotifications([]);
         setUnreadCount(0);
+        seenNotifIdsRef.current.clear();
+        initialNotifsLoadedRef.current = false;
         setIsLoading(false);
         return;
       }
 
+      const adminIdToUse = pendingAdminIdRef.current;
+      const shouldRecordLoginTry = isInteractiveSignInRef.current;
+      pendingAdminIdRef.current = '';
+      isInteractiveSignInRef.current = false;
+
       setIsLoading(true);
       try {
-        await syncUserProfile(fbUser);
+        await syncUserProfile(fbUser, adminIdToUse, shouldRecordLoginTry);
       } catch (err) {
         console.error('Auth sync error:', err);
       } finally {
@@ -249,6 +374,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!firebaseUser || !user || user.role === 'pending') {
       setNotifications([]);
       setUnreadCount(0);
+      seenNotifIdsRef.current.clear();
+      initialNotifsLoadedRef.current = false;
       return;
     }
 
@@ -261,6 +388,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           const list = snap.docs.map((d) => d.data() as InAppNotification);
           list.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+
+          if (!initialNotifsLoadedRef.current) {
+            list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            initialNotifsLoadedRef.current = true;
+          } else {
+            const newlyArrived = list.find(
+              (n) => !seenNotifIdsRef.current.has(n.id) && !n.read
+            );
+            list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            if (newlyArrived) {
+              setNotifyMessage({
+                type: 'info',
+                text: `${newlyArrived.title}: ${newlyArrived.message}`,
+              });
+            }
+          }
+
           setNotifications(list);
           setUnreadCount(list.filter((n) => !n.read).length);
         },
@@ -336,16 +480,46 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLanguage(language === 'en' ? 'hi' : 'en');
   };
 
-  const signInWithGoogle = async (): Promise<{ success: boolean; message?: string }> => {
+  const signInWithGoogle = async (
+    adminId: string = ''
+  ): Promise<{ success: boolean; message?: string }> => {
     try {
       setIsLoading(true);
+      pendingAdminIdRef.current = adminId.trim();
+      isInteractiveSignInRef.current = true;
       await signInWithPopup(auth, googleProvider);
       setActiveTab('dashboard');
       return { success: true };
     } catch (err: any) {
+      pendingAdminIdRef.current = '';
+      isInteractiveSignInRef.current = false;
       const msg = err?.message || 'Google Sign-In failed or was cancelled';
       setIsLoading(false);
       return { success: false, message: msg };
+    }
+  };
+
+  const applyAdminId = async (
+    adminId: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!firebaseUser) {
+      return { success: false, message: 'Please sign in first.' };
+    }
+    try {
+      setIsLoading(true);
+      const res = await syncUserProfile(firebaseUser, adminId.trim(), true);
+      if (res?.adminIdValid) {
+        setActiveTab('dashboard');
+        return { success: true };
+      }
+      return {
+        success: false,
+        message: 'Admin ID did not match — standard access remains active.',
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Verification failed' };
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -365,7 +539,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (firebaseUser) {
       setIsLoading(true);
       try {
-        await syncUserProfile(firebaseUser);
+        await syncUserProfile(firebaseUser, '', false);
       } finally {
         setIsLoading(false);
       }
@@ -400,6 +574,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setLanguage,
         toggleLanguage,
         signInWithGoogle,
+        applyAdminId,
         logout,
         refreshProfile,
         refreshSettings,

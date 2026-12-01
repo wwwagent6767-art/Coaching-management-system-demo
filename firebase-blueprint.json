@@ -8,6 +8,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "assignedBy": { "type": "string", "maxLength": 128 },
+        "adminKey": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "createdAt"]
@@ -38,12 +39,12 @@
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "role": { "type": "string", "enum": ["student", "parent"] },
-        "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 64 },
         "studentName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "email", "role", "studentId", "studentName", "createdBy", "createdAt"]
+      "required": ["id", "email", "role", "createdBy", "createdAt"]
     },
     "InstituteSettings": {
       "title": "InstituteSettings",
@@ -378,6 +379,22 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "filename", "createdBy", "sizeBytes", "recordCounts", "createdAt"]
+    },
+    "LoginAttempt": {
+      "title": "LoginAttempt",
+      "description": "Audit log of user login tries and role resolution outcomes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "outcome": { "type": "string", "enum": ["admin", "admin_via_id", "student", "parent", "pending"] },
+        "attemptedAdminId": { "type": "boolean" },
+        "adminIdValid": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "displayName", "outcome", "attemptedAdminId", "adminIdValid", "createdAt"]
     }
   },
   "firestore": {
@@ -452,6 +469,10 @@
     "/backups/{backupId}": {
       "schema": { "$ref": "#/entities/BackupRecord" },
       "description": "Database backup snapshot metadata"
+    },
+    "/loginAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/LoginAttempt" },
+      "description": "Login attempt logs for admin notifications and audit"
     }
   }
 }
