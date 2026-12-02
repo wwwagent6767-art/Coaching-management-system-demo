@@ -78,12 +78,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         getActivityLogs().catch(() => [] as ActivityLog[]),
       ]);
 
-      setStudents(stuList);
-      setFees(feeList);
-      setAttendance(attList);
-      annList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
-      setAnnouncements(annList.slice(0, 4));
-      setActivities(actList);
+      setStudents(stuList || []);
+      setFees(feeList || []);
+      setAttendance(attList || []);
+      const safeAnnList = [...(annList || [])];
+      safeAnnList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
+      setAnnouncements(safeAnnList.slice(0, 4));
+      setActivities(actList || []);
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
       setNotifyMessage({ type: 'error', text: 'Failed to load live Firestore dashboard metrics' });

@@ -121,16 +121,16 @@ export const AdminSettings: React.FC = () => {
         feeStructures:
           loadedSettings.feeStructures || DEFAULT_INSTITUTE_SETTINGS.feeStructures,
       });
-      setUsersList(allUsers);
-      setStudentsList(stuList);
-      setInvites(inviteList);
-      setLoginAttempts(attemptList);
+      setUsersList(allUsers || []);
+      setStudentsList(stuList || []);
+      setInvites(inviteList || []);
+      setLoginAttempts(attemptList || []);
       setStorageStats({
-        totalStudents: stuList.length,
-        totalFeeRecords: feeList.length,
-        totalAttendance: attList.length,
+        totalStudents: (stuList || []).length,
+        totalFeeRecords: (feeList || []).length,
+        totalAttendance: (attList || []).length,
       });
-      setBackups(backupList);
+      setBackups(backupList || []);
     } catch (err) {
       console.error('Failed to load admin settings', err);
     } finally {

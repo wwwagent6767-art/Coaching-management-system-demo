@@ -933,6 +933,7 @@ export async function deleteExamResult(id: string): Promise<void> {
 }
 
 export async function getTimetable(classId: string): Promise<ClassTimetable | null> {
+  if (!classId) return null;
   const path = `timetables/${classId}`;
   try {
     const snap = await getDoc(doc(db, 'timetables', classId));

@@ -96,8 +96,9 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
     try {
       setLoading(true);
       const list = await listHomeworks(user.role, linkedStudent?.id || user.studentId || user.uid);
-      list.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-      setHomeworks(list);
+      const safeList = [...(list || [])];
+      safeList.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      setHomeworks(safeList);
     } catch (err) {
       console.error('Failed to load homeworks', err);
       setNotifyMessage({ type: 'error', text: 'Failed to load homework assignments' });

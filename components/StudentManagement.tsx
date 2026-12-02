@@ -94,8 +94,9 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
     try {
       setLoading(true);
       const list = await listStudents(user.role, user.email);
-      list.sort((a, b) => a.id.localeCompare(b.id));
-      setAllStudents(list);
+      const safeList = [...(list || [])];
+      safeList.sort((a, b) => a.id.localeCompare(b.id));
+      setAllStudents(safeList);
     } catch (err) {
       console.error('Failed to load students', err);
       setNotifyMessage({ type: 'error', text: 'Failed to load student directory from Firestore' });

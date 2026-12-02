@@ -571,9 +571,14 @@ service cloud.firestore {
     match /students/{studentId} {
       allow get: if isAdmin() || (
         isVerifiedUser() && isValidId(studentId) && (
+          resource == null ||
           existing().email == userEmail() ||
           existing().parentEmail == userEmail() ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId == studentId
+          (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            ('studentId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.studentId == studentId
+          )
         )
       );
       allow list: if isAdmin() || (
@@ -633,7 +638,7 @@ service cloud.firestore {
     // Homeworks & Submissions subcollection
     match /homeworks/{homeworkId} {
       allow get: if isVerifiedUser() && isValidId(homeworkId);
-      allow list: if isVerifiedUser() && existing().classId is string;
+      allow list: if isVerifiedUser();
       allow create: if isAdmin() && isValidId(homeworkId) && isValidHomework(incoming()) && incoming().id == homeworkId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(homeworkId) && isValidHomework(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(homeworkId);
@@ -641,7 +646,7 @@ service cloud.firestore {
       match /submissions/{studentId} {
         allow get: if isAdmin() || (
           isVerifiedUser() && isValidId(studentId) &&
-          (existing().studentUid == request.auth.uid || existing().studentEmail == userEmail() || existing().parentEmail == userEmail())
+          (resource == null || existing().studentUid == request.auth.uid || existing().studentEmail == userEmail() || existing().parentEmail == userEmail())
         );
         allow list: if isAdmin() || (
           isVerifiedUser() &&
@@ -678,7 +683,7 @@ service cloud.firestore {
     // Announcements
     match /announcements/{announcementId} {
       allow get: if isVerifiedUser() && isValidId(announcementId);
-      allow list: if isAdmin() || (isVerifiedUser() && existing().targetRole in ['all', 'students', 'parents']);
+      allow list: if isVerifiedUser();
       allow create: if isAdmin() && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().id == announcementId && incoming().publishedAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().id == existing().id && incoming().publishedAt == existing().publishedAt && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(announcementId);
@@ -687,7 +692,7 @@ service cloud.firestore {
     // Study Materials & Classwork
     match /studyMaterials/{materialId} {
       allow get: if isVerifiedUser() && isValidId(materialId);
-      allow list: if isVerifiedUser() && existing().classId is string;
+      allow list: if isVerifiedUser();
       allow create: if isAdmin() && isValidId(materialId) && isValidStudyMaterial(incoming()) && incoming().id == materialId && incoming().createdAt == request.time;
       allow update: if isAdmin() && isValidId(materialId) && isValidStudyMaterial(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(materialId);
@@ -696,7 +701,7 @@ service cloud.firestore {
     // Quizzes & Attempts subcollection
     match /quizzes/{quizId} {
       allow get: if isVerifiedUser() && isValidId(quizId);
-      allow list: if isVerifiedUser() && existing().classId is string;
+      allow list: if isVerifiedUser();
       allow create: if isAdmin() && isValidId(quizId) && isValidOnlineQuiz(incoming()) && incoming().id == quizId && incoming().createdAt == request.time;
       allow update: if isAdmin() && isValidId(quizId) && isValidOnlineQuiz(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(quizId);
@@ -704,7 +709,7 @@ service cloud.firestore {
       match /attempts/{attemptId} {
         allow get: if isAdmin() || (
           isVerifiedUser() && isValidId(attemptId) &&
-          (existing().studentUid == request.auth.uid || existing().studentEmail == userEmail() || existing().parentEmail == userEmail())
+          (resource == null || existing().studentUid == request.auth.uid || existing().studentEmail == userEmail() || existing().parentEmail == userEmail())
         );
         allow list: if isAdmin() || (
           isVerifiedUser() &&
@@ -741,7 +746,7 @@ service cloud.firestore {
     // Timetables
     match /timetables/{classId} {
       allow get: if isVerifiedUser() && isValidId(classId);
-      allow list: if isVerifiedUser() && existing().classId is string;
+      allow list: if isVerifiedUser();
       allow create: if isAdmin() && isValidId(classId) && isValidTimetable(incoming()) && incoming().classId == classId && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(classId) && isValidTimetable(incoming()) && incoming().classId == existing().classId && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(classId);

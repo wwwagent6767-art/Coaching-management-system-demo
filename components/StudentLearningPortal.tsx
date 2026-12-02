@@ -159,9 +159,9 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
 
       const tt = await getTimetable(clsId);
       setTimetable(tt?.slots || []);
-      setMaterials(matList);
-      setQuizzes(quizList);
-      setResults(resList);
+      setMaterials(matList || []);
+      setQuizzes(quizList || []);
+      setResults(resList || []);
 
       const stuAtt = activeStu ? attList.filter((a) => a.studentId === activeStu.id) : [];
       const pres = stuAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;

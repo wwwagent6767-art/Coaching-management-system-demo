@@ -54,12 +54,14 @@ export const AttendanceManagement: React.FC = () => {
         listAttendance(user.role, user.email),
       ]);
 
-      setStudents(stuList);
-      setAllRecords(attList);
+      const safeStuList = stuList || [];
+      const safeAttList = attList || [];
+      setStudents(safeStuList);
+      setAllRecords(safeAttList);
 
       const map: Record<string, { status: AttendanceRecord['status']; remarks: string }> = {};
-      stuList.forEach((s) => {
-        const found = attList.find((r) => r.studentId === s.id && r.date === date);
+      safeStuList.forEach((s) => {
+        const found = safeAttList.find((r) => r.studentId === s.id && r.date === date);
         map[s.id] = found
           ? { status: found.status, remarks: found.remarks || '' }
           : { status: 'Present', remarks: '' };

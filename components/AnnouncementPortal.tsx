@@ -62,8 +62,9 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
     try {
       setLoading(true);
       const list = await listAnnouncements(user.role);
-      list.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
-      setAnnouncements(list);
+      const safeList = [...(list || [])];
+      safeList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
+      setAnnouncements(safeList);
     } catch (err) {
       console.error('Failed to load announcements', err);
       setNotifyMessage({ type: 'error', text: 'Failed to load announcements' });

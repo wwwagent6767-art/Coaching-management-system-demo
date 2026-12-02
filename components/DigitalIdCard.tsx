@@ -43,15 +43,16 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
     try {
       setLoading(true);
       const list = await listStudents(user.role, user.email);
-      setStudents(list);
+      const safeList = list || [];
+      setStudents(safeList);
       setSelectedStudent((prev) => {
-        if (initialStudent && list.some((s) => s.id === initialStudent.id)) {
+        if (initialStudent && safeList.some((s) => s.id === initialStudent.id)) {
           return initialStudent;
         }
-        if (prev && list.some((s) => s.id === prev.id)) {
+        if (prev && safeList.some((s) => s.id === prev.id)) {
           return prev;
         }
-        return list.length > 0 ? list[0] : null;
+        return safeList.length > 0 ? safeList[0] : null;
       });
     } catch (err) {
       console.error('Failed to load students for ID card', err);

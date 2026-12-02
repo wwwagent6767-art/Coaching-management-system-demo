@@ -63,20 +63,20 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         listAnnouncements(user.role),
       ]);
 
-      setStudents(stuList);
+      setStudents(stuList || []);
       const activeChild =
-        (selectedChildId && stuList.find((s) => s.id === selectedChildId)) ||
-        (linkedStudent && stuList.find((s) => s.id === linkedStudent.id)) ||
-        stuList[0] ||
+        (selectedChildId && (stuList || []).find((s) => s.id === selectedChildId)) ||
+        (linkedStudent && (stuList || []).find((s) => s.id === linkedStudent.id)) ||
+        (stuList && stuList[0]) ||
         null;
       setChild(activeChild);
       if (activeChild && activeChild.id !== selectedChildId) {
         setSelectedChildId(activeChild.id);
       }
 
-      const childFees = activeChild ? feeList.filter((f) => f.studentId === activeChild.id) : [];
-      const childAtt = activeChild ? attList.filter((a) => a.studentId === activeChild.id) : [];
-      const childRes = activeChild ? resList.filter((r) => r.studentId === activeChild.id) : [];
+      const childFees = activeChild ? (feeList || []).filter((f) => f.studentId === activeChild.id) : [];
+      const childAtt = activeChild ? (attList || []).filter((a) => a.studentId === activeChild.id) : [];
+      const childRes = activeChild ? (resList || []).filter((r) => r.studentId === activeChild.id) : [];
 
       setFees(childFees);
       setAttendanceRecords(childAtt);
@@ -84,13 +84,14 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
       if (activeChild) {
         const hwList = await listHomeworks(user.role === 'admin' ? 'parent' : user.role, activeChild.id);
-        setHomeworks(hwList.filter((h) => h.classId === activeChild.classId));
+        setHomeworks((hwList || []).filter((h) => h.classId === activeChild.classId));
       } else {
         setHomeworks([]);
       }
 
-      annList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
-      setAnnouncements(annList.slice(0, 3));
+      const safeAnnList = [...(annList || [])];
+      safeAnnList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
+      setAnnouncements(safeAnnList.slice(0, 3));
     } catch (err) {
       console.error('Failed to load parent portal data', err);
     } finally {

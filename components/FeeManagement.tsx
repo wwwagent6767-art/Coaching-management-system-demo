@@ -88,9 +88,10 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
         listFees(user.role, user.email),
         listStudents(user.role, user.email),
       ]);
-      feeList.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-      setFees(feeList);
-      setStudents(stuList);
+      const safeFeeList = [...(feeList || [])];
+      safeFeeList.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      setFees(safeFeeList);
+      setStudents(stuList || []);
 
       if (stuList.length > 0 && !collectForm.studentId) {
         const first = stuList[0];

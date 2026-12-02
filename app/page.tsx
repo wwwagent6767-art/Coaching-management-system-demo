@@ -155,6 +155,28 @@ function MainApp() {
         return <AdminSettings />;
 
       default:
+        if (user.role === 'student') {
+          return (
+            <StudentLearningPortal
+              onOpenIdCard={(stu) => {
+                setSelectedStudentForIdCard(stu);
+                setActiveTab('idcards');
+              }}
+              onNavigateToHomework={() => setActiveTab('homework')}
+            />
+          );
+        }
+        if (user.role === 'parent') {
+          return (
+            <ParentPortal
+              onOpenIdCard={(stu) => {
+                setSelectedStudentForIdCard(stu);
+                setActiveTab('idcards');
+              }}
+              onNavigateToAnnouncements={() => setActiveTab('announcements')}
+            />
+          );
+        }
         return (
           <AdminDashboard
             onNavigate={(tab) => setActiveTab(tab)}
