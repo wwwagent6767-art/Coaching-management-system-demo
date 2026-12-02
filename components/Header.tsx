@@ -209,7 +209,7 @@ export const Header: React.FC<HeaderProps> = ({
                       ) : (
                         notifications.slice(0, 15).map((n) => {
                           const extractedEmail =
-                            n.requesterEmail || n.title.match(/\(([^)]+@[^)]+)\)/)?.[1] || '';
+                            (n.requesterEmail || n.title.match(/\(([^)]+@[^)]+)\)/)?.[1] || '').trim().toLowerCase();
                           const isPendingLoginAlert =
                             user.role === 'admin' &&
                             n.type === 'system' &&

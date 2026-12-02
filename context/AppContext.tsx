@@ -204,6 +204,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             } else if (userSnap.data().role !== 'admin') {
               batch.update(userRef, {
                 role: 'admin',
+                studentId: '',
+                inviteId: '',
                 updatedAt: serverTimestamp(),
               });
             }
@@ -337,7 +339,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                   studentId: '',
                   inviteId: invite.id,
                 };
-              } else if (profile.role === 'pending' && invite) {
+              } else if (invite && (profile.role !== invite.role || profile.studentId !== (invite.studentId || '') || profile.inviteId !== invite.id)) {
                 await updateDoc(userRef, {
                   role: invite.role,
                   studentId: invite.studentId || '',

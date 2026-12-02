@@ -26,7 +26,7 @@
         "studentId": { "type": "string", "maxLength": 64 },
         "inviteId": { "type": "string", "maxLength": 128 },
         "phone": { "type": "string", "maxLength": 30 },
-        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "photoUrl": { "type": "string", "maxLength": 850000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

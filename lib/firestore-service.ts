@@ -420,6 +420,15 @@ export async function updateStudent(student: Student, actorName: string, actorUi
     // Keep invites synced (and remove stale invites when cleared)
     const stuInviteId = `inv-stu-${student.id}`;
     if (cleanEmail) {
+      let existingCreatedAt: any = null;
+      try {
+        const snap = await getDoc(doc(db, 'invites', stuInviteId));
+        if (snap.exists()) {
+          existingCreatedAt = snap.data()?.createdAt;
+        }
+      } catch {
+        // Non-fatal
+      }
       await setDoc(doc(db, 'invites', stuInviteId), {
         id: stuInviteId,
         email: cleanEmail,
@@ -427,7 +436,7 @@ export async function updateStudent(student: Student, actorName: string, actorUi
         studentId: student.id,
         studentName: student.name,
         createdBy: actorUid,
-        createdAt: serverTimestamp(),
+        createdAt: existingCreatedAt || serverTimestamp(),
       });
     } else {
       await deleteDoc(doc(db, 'invites', stuInviteId)).catch(() => {});
@@ -435,6 +444,15 @@ export async function updateStudent(student: Student, actorName: string, actorUi
 
     const parInviteId = `inv-par-${student.id}`;
     if (cleanParentEmail) {
+      let existingCreatedAt: any = null;
+      try {
+        const snap = await getDoc(doc(db, 'invites', parInviteId));
+        if (snap.exists()) {
+          existingCreatedAt = snap.data()?.createdAt;
+        }
+      } catch {
+        // Non-fatal
+      }
       await setDoc(doc(db, 'invites', parInviteId), {
         id: parInviteId,
         email: cleanParentEmail,
@@ -442,7 +460,7 @@ export async function updateStudent(student: Student, actorName: string, actorUi
         studentId: student.id,
         studentName: student.name,
         createdBy: actorUid,
-        createdAt: serverTimestamp(),
+        createdAt: existingCreatedAt || serverTimestamp(),
       });
     } else {
       await deleteDoc(doc(db, 'invites', parInviteId)).catch(() => {});
@@ -1290,6 +1308,16 @@ export async function reserveEmailAddress(params: {
   const linkedStuName = params.role === 'admin' ? '' : (params.studentName || '').trim().slice(0, 120);
 
   try {
+    let existingCreatedAt: any = null;
+    try {
+      const invSnap = await getDoc(doc(db, 'invites', inviteId));
+      if (invSnap.exists()) {
+        existingCreatedAt = invSnap.data()?.createdAt;
+      }
+    } catch {
+      // Non-fatal if doc does not exist yet
+    }
+
     const payload = {
       id: inviteId,
       email: cleanEmail,
@@ -1297,7 +1325,7 @@ export async function reserveEmailAddress(params: {
       studentId: linkedStuId,
       studentName: linkedStuName,
       createdBy: params.actorUid,
-      createdAt: serverTimestamp(),
+      createdAt: existingCreatedAt || serverTimestamp(),
     };
 
     await setDoc(doc(db, 'invites', inviteId), payload);
@@ -1335,12 +1363,21 @@ export async function reserveEmailAddress(params: {
         });
 
         if (params.role === 'admin') {
+          let existingAdminCreatedAt: any = null;
+          try {
+            const admSnap = await getDoc(doc(db, 'admins', uDoc.id));
+            if (admSnap.exists()) {
+              existingAdminCreatedAt = admSnap.data()?.createdAt;
+            }
+          } catch {
+            // Non-fatal
+          }
           await setDoc(doc(db, 'admins', uDoc.id), {
             uid: uDoc.id,
             email: cleanEmail,
             assignedBy: params.actorUid,
             inviteId,
-            createdAt: serverTimestamp(),
+            createdAt: existingAdminCreatedAt || serverTimestamp(),
           });
         } else if (uData.role === 'admin' && uDoc.id !== params.actorUid) {
           await deleteDoc(doc(db, 'admins', uDoc.id)).catch(() => {});
@@ -1406,12 +1443,21 @@ export async function approvePendingLoginRequest(params: {
         });
       }
       if (params.role === 'admin') {
+        let existingAdminCreatedAt: any = null;
+        try {
+          const admSnap = await getDoc(doc(db, 'admins', params.uid));
+          if (admSnap.exists()) {
+            existingAdminCreatedAt = admSnap.data()?.createdAt;
+          }
+        } catch {
+          // Non-fatal
+        }
         await setDoc(doc(db, 'admins', params.uid), {
           uid: params.uid,
           email: cleanEmail,
           assignedBy: params.actorUid,
           inviteId: invite.id,
-          createdAt: serverTimestamp(),
+          createdAt: existingAdminCreatedAt || serverTimestamp(),
         });
       }
     } catch (err) {
