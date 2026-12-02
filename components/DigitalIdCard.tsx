@@ -38,6 +38,11 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
     }
   }, [initialStudent, linkedStudent, user?.role]);
 
+  const initialStudentRef = React.useRef(initialStudent);
+  useEffect(() => {
+    initialStudentRef.current = initialStudent;
+  }, [initialStudent]);
+
   const loadStudents = useCallback(async () => {
     if (!user) return;
     try {
@@ -45,9 +50,10 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
       const list = await listStudents(user.role, user.email);
       const safeList = list || [];
       setStudents(safeList);
+      const targetInit = initialStudentRef.current;
       setSelectedStudent((prev) => {
-        if (initialStudent && safeList.some((s) => s.id === initialStudent.id)) {
-          return initialStudent;
+        if (targetInit && safeList.some((s) => s.id === targetInit.id)) {
+          return targetInit;
         }
         if (prev && safeList.some((s) => s.id === prev.id)) {
           return prev;
@@ -59,7 +65,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
     } finally {
       setLoading(false);
     }
-  }, [user, initialStudent]);
+  }, [user]);
 
   useEffect(() => {
     loadStudents();

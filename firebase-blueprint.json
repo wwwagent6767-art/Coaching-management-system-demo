@@ -9,6 +9,7 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "assignedBy": { "type": "string", "maxLength": 128 },
         "adminKey": { "type": "string", "maxLength": 64 },
+        "inviteId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "createdAt"]
@@ -33,12 +34,12 @@
     },
     "RoleInvite": {
       "title": "RoleInvite",
-      "description": "Pre-authorized student or parent email mapping created by Admin",
+      "description": "Pre-authorized admin, student, or parent email mapping created by Admin",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
-        "role": { "type": "string", "enum": ["student", "parent"] },
+        "role": { "type": "string", "enum": ["admin", "student", "parent"] },
         "studentId": { "type": "string", "maxLength": 64 },
         "studentName": { "type": "string", "maxLength": 120 },
         "createdBy": { "type": "string", "maxLength": 128 },
@@ -53,7 +54,7 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "tagline": { "type": "string", "maxLength": 200 },
-        "logoUrl": { "type": "string", "maxLength": 300000 },
+        "logoUrl": { "type": "string", "maxLength": 850000 },
         "registrationNo": { "type": "string", "maxLength": 80 },
         "phone": { "type": "string", "maxLength": 30 },
         "altPhone": { "type": "string", "maxLength": 30 },
@@ -98,7 +99,7 @@
         "address": { "type": "string", "maxLength": 300 },
         "admissionDate": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["Active", "Inactive", "Alumni"] },
-        "photoUrl": { "type": "string", "maxLength": 300000 },
+        "photoUrl": { "type": "string", "maxLength": 850000 },
         "emergencyContact": { "type": "string", "maxLength": 30 },
         "fatherName": { "type": "string", "maxLength": 120 },
         "motherName": { "type": "string", "maxLength": 120 },
@@ -348,6 +349,11 @@
         "message": { "type": "string", "maxLength": 1000 },
         "type": { "type": "string", "enum": ["fee", "attendance", "homework", "exam", "announcement", "system"] },
         "read": { "type": "boolean" },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 200 },
+        "requesterName": { "type": "string", "maxLength": 120 },
+        "attemptId": { "type": "string", "maxLength": 64 },
+        "actionStatus": { "type": "string", "enum": ["pending", "allowed_student", "allowed_parent", "allowed_admin"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "recipientRole", "title", "message", "type", "read", "createdAt"]

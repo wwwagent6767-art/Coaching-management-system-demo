@@ -103,7 +103,7 @@ export const LoginScreen: React.FC = () => {
               1. The Institute Administrator has been notified of your login attempt.
             </p>
             <p>
-              2. If the Administrator reserves your email (<span className="text-orange-300 font-mono">{user.email}</span>) as a Student or Parent, click <strong>Refresh Access</strong> to enter immediately.
+              2. Once the Administrator clicks <strong>Allow</strong> or reserves your email (<span className="text-orange-300 font-mono">{user.email}</span>), you will automatically enter your portal — or click <strong>Refresh Access</strong> below.
             </p>
           </div>
 
@@ -328,7 +328,7 @@ export const LoginScreen: React.FC = () => {
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <p>
-                  <strong className="text-slate-200">Reserved Email Auto-Login:</strong> Students and Parents whose emails are reserved by Admin sign in directly without needing approval.
+                  <strong className="text-slate-200">Reserved Email Auto-Login:</strong> Admins, Students, and Parents whose emails are reserved by an Administrator sign in directly without an Admin ID or approval wait.
                 </p>
               </div>
             </div>

@@ -30,7 +30,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'shalinidubey.in@gmail.com';
+      return isVerifiedUser() && request.auth.token.email.lower() == 'shalinidubey.in@gmail.com';
     }
 
     function isAdmin() {
@@ -41,7 +41,7 @@ service cloud.firestore {
     }
 
     function userEmail() {
-      return request.auth.token.email;
+      return request.auth.token.email.lower();
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -57,11 +57,12 @@ service cloud.firestore {
     // =========================================================================
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'assignedBy', 'adminKey', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'assignedBy', 'adminKey', 'inviteId', 'createdAt']) &&
         isValidId(data.uid) &&
         isValidString(data.email, 3, 200) &&
         isOptionalString(data, 'assignedBy', 128) &&
         isOptionalString(data, 'adminKey', 64) &&
+        isOptionalString(data, 'inviteId', 128) &&
         data.createdAt is timestamp;
     }
 
@@ -85,7 +86,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'email', 'role', 'studentId', 'studentName', 'createdBy', 'createdAt']) &&
         isValidId(data.id) &&
         isValidString(data.email, 3, 200) &&
-        data.role in ['student', 'parent'] &&
+        data.role in ['admin', 'student', 'parent'] &&
         isOptionalString(data, 'studentId', 64) &&
         isOptionalString(data, 'studentName', 120) &&
         isValidString(data.createdBy, 1, 128) &&
@@ -105,7 +106,7 @@ service cloud.firestore {
         isValidString(data.currentSession, 1, 40) &&
         data.feeDeadlineDay is number && data.feeDeadlineDay >= 1 && data.feeDeadlineDay <= 31 &&
         isOptionalString(data, 'tagline', 200) &&
-        isOptionalString(data, 'logoUrl', 300000) &&
+        isOptionalString(data, 'logoUrl', 850000) &&
         isOptionalString(data, 'registrationNo', 80) &&
         isOptionalString(data, 'phone', 30) &&
         isOptionalString(data, 'altPhone', 30) &&
@@ -151,7 +152,7 @@ service cloud.firestore {
         isOptionalString(data, 'email', 200) &&
         isOptionalString(data, 'address', 300) &&
         isOptionalString(data, 'admissionDate', 20) &&
-        isOptionalString(data, 'photoUrl', 300000) &&
+        isOptionalString(data, 'photoUrl', 850000) &&
         isOptionalString(data, 'emergencyContact', 30) &&
         isOptionalString(data, 'fatherName', 120) &&
         isOptionalString(data, 'motherName', 120) &&
@@ -391,7 +392,7 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'recipientRole', 'title', 'message', 'type', 'read', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'recipientRole', 'recipientEmail', 'title', 'message', 'type', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'recipientRole', 'recipientEmail', 'title', 'message', 'type', 'read', 'requesterUid', 'requesterEmail', 'requesterName', 'attemptId', 'actionStatus', 'createdAt']) &&
         isValidId(data.id) &&
         data.recipientRole in ['all', 'admin', 'students', 'parents', 'direct'] &&
         isValidString(data.title, 1, 180) &&
@@ -399,6 +400,11 @@ service cloud.firestore {
         data.type in ['fee', 'attendance', 'homework', 'exam', 'announcement', 'system'] &&
         data.read is bool &&
         isOptionalString(data, 'recipientEmail', 200) &&
+        isOptionalString(data, 'requesterUid', 128) &&
+        isOptionalString(data, 'requesterEmail', 200) &&
+        isOptionalString(data, 'requesterName', 120) &&
+        isOptionalString(data, 'attemptId', 64) &&
+        (!('actionStatus' in data) || data.actionStatus in ['pending', 'allowed_student', 'allowed_parent', 'allowed_admin']) &&
         data.createdAt is timestamp;
     }
 
@@ -447,7 +453,7 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Admin registry (bootstrapped email, admin grant, or verified Admin Access ID)
+    // Admin registry (bootstrapped email, admin grant, reserved admin invite, or verified Admin Access ID)
     match /admins/{adminId} {
       allow get: if isAdmin() || (isVerifiedUser() && request.auth.uid == adminId);
       allow list: if isAdmin();
@@ -460,11 +466,22 @@ service cloud.firestore {
           incoming().uid == request.auth.uid &&
           incoming().email == userEmail() &&
           ('adminKey' in incoming()) &&
-          hashing.sha256(incoming().adminKey).toBase64() == '81MHsUFJSwlXc2EQHCTReFOd2FaZVnk1YFuoIAY6T1M='
+          hashing.sha256(incoming().adminKey).toBase64() == 'OMsAHTzqoYDFrQx73G8cNoE7kMNYlbZI6xPBpEq+bp0='
+        ) ||
+        (
+          isVerifiedUser() &&
+          request.auth.uid == adminId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == userEmail() &&
+          ('inviteId' in incoming()) &&
+          isValidId(incoming().inviteId) &&
+          exists(/databases/$(database)/documents/invites/$(incoming().inviteId)) &&
+          get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == userEmail() &&
+          get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == 'admin'
         )
       );
       allow update: if false;
-      allow delete: if isBootstrappedAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+      allow delete: if isAdmin() && isValidId(adminId) && adminId != request.auth.uid && existing().email != 'shalinidubey.in@gmail.com';
     }
 
     // User profiles (Strict PII isolation & anti-role-escalation)
@@ -519,7 +536,7 @@ service cloud.firestore {
             incoming().email == existing().email &&
             incoming().role == 'admin' &&
             existsAfter(/databases/$(database)/documents/admins/$(userId)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'studentId', 'inviteId', 'updatedAt'])
           ) ||
           (
             request.auth.uid == userId &&
@@ -769,7 +786,10 @@ service cloud.firestore {
           incoming().recipientRole == 'admin' &&
           incoming().type == 'system' &&
           incoming().read == false &&
-          (!('recipientEmail' in incoming()) || incoming().recipientEmail == '')
+          (!('recipientEmail' in incoming()) || incoming().recipientEmail == '') &&
+          (!('requesterUid' in incoming()) || incoming().requesterUid == request.auth.uid) &&
+          (!('requesterEmail' in incoming()) || incoming().requesterEmail == userEmail()) &&
+          (!('actionStatus' in incoming()) || incoming().actionStatus == 'pending')
         )
       );
       allow update: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) &&
@@ -810,7 +830,14 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         incoming().email == userEmail() &&
         incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isAdmin() &&
+        isValidId(attemptId) &&
+        isValidLoginAttempt(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['outcome']);
       allow delete: if isAdmin() && isValidId(attemptId);
     }
   }

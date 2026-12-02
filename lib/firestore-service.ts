@@ -13,7 +13,7 @@ import {
   writeBatch,
   Timestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, BOOTSTRAPPED_ADMIN_EMAIL, handleFirestoreError, OperationType } from './firebase';
 import {
   InstituteSettings,
   Student,
@@ -113,6 +113,87 @@ export function readFileAsDataUrl(file: File, maxBytes: number = 350000): Promis
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('Failed to read file'));
     reader.readAsDataURL(file);
+  });
+}
+
+export async function optimizeImageAsDataUrl(
+  file: File,
+  maxSourceBytes: number = 5 * 1024 * 1024,
+  maxOutputChars: number = 780000
+): Promise<string> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid JPG, PNG, or WebP image file.');
+  }
+  if (file.size > maxSourceBytes) {
+    const maxMb = (maxSourceBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+    throw new Error(`Image size (${(file.size / (1024 * 1024)).toFixed(2)}MB) exceeds ${maxMb}MB limit.`);
+  }
+
+  const rawDataUrl = await readFileAsDataUrl(file, maxSourceBytes);
+
+  // Preserve original small PNG/WebP (keeps logo transparency) if already compact
+  if (
+    (file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/svg+xml') &&
+    rawDataUrl.length <= 280000
+  ) {
+    return rawDataUrl;
+  }
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const tryEncode = (maxDim: number, quality: number, mime: string): string => {
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (!w || !h) return rawDataUrl;
+
+          if (w > maxDim || h > maxDim) {
+            const scale = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return rawDataUrl;
+          ctx.drawImage(img, 0, 0, w, h);
+          return canvas.toDataURL(mime, quality);
+        };
+
+        // Keep PNG transparency if compact enough after resize
+        if (file.type === 'image/png') {
+          const pngUrl = tryEncode(800, 0.92, 'image/png');
+          if (pngUrl.length <= maxOutputChars) {
+            resolve(pngUrl);
+            return;
+          }
+        }
+
+        const attempts: Array<[number, number]> = [
+          [900, 0.88],
+          [800, 0.82],
+          [720, 0.72],
+          [600, 0.62],
+          [480, 0.52],
+        ];
+        for (const [dim, qual] of attempts) {
+          const encoded = tryEncode(dim, qual, 'image/jpeg');
+          if (encoded.length <= maxOutputChars) {
+            resolve(encoded);
+            return;
+          }
+        }
+
+        reject(new Error('Image resolution is too complex to fit within database limits. Please try a simpler image.'));
+      } catch {
+        reject(new Error('Failed to process uploaded image.'));
+      }
+    };
+    img.onerror = () => reject(new Error('Could not decode selected image file.'));
+    img.src = rawDataUrl;
   });
 }
 
@@ -336,9 +417,9 @@ export async function updateStudent(student: Student, actorName: string, actorUi
       updatedAt: serverTimestamp(),
     }));
 
-    // Keep invites synced
+    // Keep invites synced (and remove stale invites when cleared)
+    const stuInviteId = `inv-stu-${student.id}`;
     if (cleanEmail) {
-      const stuInviteId = `inv-stu-${student.id}`;
       await setDoc(doc(db, 'invites', stuInviteId), {
         id: stuInviteId,
         email: cleanEmail,
@@ -348,9 +429,12 @@ export async function updateStudent(student: Student, actorName: string, actorUi
         createdBy: actorUid,
         createdAt: serverTimestamp(),
       });
+    } else {
+      await deleteDoc(doc(db, 'invites', stuInviteId)).catch(() => {});
     }
+
+    const parInviteId = `inv-par-${student.id}`;
     if (cleanParentEmail) {
-      const parInviteId = `inv-par-${student.id}`;
       await setDoc(doc(db, 'invites', parInviteId), {
         id: parInviteId,
         email: cleanParentEmail,
@@ -360,6 +444,8 @@ export async function updateStudent(student: Student, actorName: string, actorUi
         createdBy: actorUid,
         createdAt: serverTimestamp(),
       });
+    } else {
+      await deleteDoc(doc(db, 'invites', parInviteId)).catch(() => {});
     }
 
     await logActivity('student', `Updated Student: ${student.name}`, `Record ${student.id} updated`, actorName);
@@ -393,6 +479,14 @@ export async function deleteStudentPermanently(studentId: string, actorName: str
 
       const resSnap = await getDocs(query(collection(db, 'examResults'), where('studentId', '==', studentId)));
       resSnap.docs.forEach((d) => batch.delete(d.ref));
+
+      const linkedUsersSnap = await getDocs(query(collection(db, 'users'), where('studentId', '==', studentId)));
+      linkedUsersSnap.docs.forEach((d) =>
+        batch.update(d.ref, {
+          studentId: '',
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       await batch.commit();
     }
@@ -1175,7 +1269,7 @@ export async function listRoleInvites(): Promise<RoleInvite[]> {
 
 export async function reserveEmailAddress(params: {
   email: string;
-  role: 'student' | 'parent';
+  role: 'admin' | 'student' | 'parent';
   studentId?: string;
   studentName?: string;
   actorUid: string;
@@ -1185,17 +1279,23 @@ export async function reserveEmailAddress(params: {
   if (!cleanEmail || !cleanEmail.includes('@')) {
     throw new Error('Please enter a valid email address');
   }
+  if (cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && params.role !== 'admin') {
+    throw new Error('Primary owner account cannot be downgraded from Admin.');
+  }
+
   const safeSlug = cleanEmail.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 80);
   const inviteId = `inv-res-${safeSlug}`;
   const path = `invites/${inviteId}`;
+  const linkedStuId = params.role === 'admin' ? '' : (params.studentId || '').trim();
+  const linkedStuName = params.role === 'admin' ? '' : (params.studentName || '').trim().slice(0, 120);
 
   try {
     const payload = {
       id: inviteId,
       email: cleanEmail,
       role: params.role,
-      studentId: (params.studentId || '').trim(),
-      studentName: (params.studentName || '').trim().slice(0, 120),
+      studentId: linkedStuId,
+      studentName: linkedStuName,
       createdBy: params.actorUid,
       createdAt: serverTimestamp(),
     };
@@ -1203,9 +1303,9 @@ export async function reserveEmailAddress(params: {
     await setDoc(doc(db, 'invites', inviteId), payload);
 
     // If a student record is linked, sync email/parentEmail if missing so queries match
-    if (params.studentId) {
+    if (linkedStuId) {
       try {
-        const stuRef = doc(db, 'students', params.studentId);
+        const stuRef = doc(db, 'students', linkedStuId);
         const stuSnap = await getDoc(stuRef);
         if (stuSnap.exists()) {
           const stu = stuSnap.data() as Student;
@@ -1220,30 +1320,40 @@ export async function reserveEmailAddress(params: {
       }
     }
 
-    // If user already signed in earlier and is currently pending, upgrade them immediately
+    // Sync any existing signed-in user doc matching this email so their access updates immediately
     try {
       const userSnap = await getDocs(
         query(collection(db, 'users'), where('email', '==', cleanEmail))
       );
       for (const uDoc of userSnap.docs) {
         const uData = uDoc.data() as UserProfile;
-        if (uData.role === 'pending') {
-          await updateDoc(uDoc.ref, {
-            role: params.role,
-            studentId: params.studentId || '',
+        await updateDoc(uDoc.ref, {
+          role: params.role,
+          studentId: params.role === 'admin' ? '' : (linkedStuId || uData.studentId || ''),
+          inviteId,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (params.role === 'admin') {
+          await setDoc(doc(db, 'admins', uDoc.id), {
+            uid: uDoc.id,
+            email: cleanEmail,
+            assignedBy: params.actorUid,
             inviteId,
-            updatedAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
           });
+        } else if (uData.role === 'admin' && uDoc.id !== params.actorUid) {
+          await deleteDoc(doc(db, 'admins', uDoc.id)).catch(() => {});
         }
       }
-    } catch {
-      // Non-fatal
+    } catch (syncErr) {
+      console.warn('Reserve user sync warning:', syncErr);
     }
 
     await logActivity(
       'system',
       `Reserved Email: ${cleanEmail}`,
-      `Auto-login role set to ${params.role.toUpperCase()}${params.studentName ? ` (${params.studentName})` : ''}`,
+      `Auto-login role set to ${params.role.toUpperCase()}${linkedStuName ? ` (${linkedStuName})` : ''}`,
       params.actorName
     );
 
@@ -1254,6 +1364,103 @@ export async function reserveEmailAddress(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
+}
+
+export async function approvePendingLoginRequest(params: {
+  uid?: string;
+  email: string;
+  displayName?: string;
+  role: 'admin' | 'student' | 'parent';
+  studentId?: string;
+  studentName?: string;
+  notificationId?: string;
+  attemptId?: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<RoleInvite> {
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 200);
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Cannot approve login request: requester email is missing.');
+  }
+
+  const invite = await reserveEmailAddress({
+    email: cleanEmail,
+    role: params.role,
+    studentId: params.studentId,
+    studentName: params.studentName,
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+  });
+
+  // Also ensure direct uid user doc is updated if provided
+  if (params.uid) {
+    try {
+      const userRef = doc(db, 'users', params.uid);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        await updateDoc(userRef, {
+          role: params.role,
+          studentId: params.role === 'admin' ? '' : (params.studentId || userSnap.data().studentId || ''),
+          inviteId: invite.id,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (params.role === 'admin') {
+        await setDoc(doc(db, 'admins', params.uid), {
+          uid: params.uid,
+          email: cleanEmail,
+          assignedBy: params.actorUid,
+          inviteId: invite.id,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.warn('Direct uid update on allow warning:', err);
+    }
+  }
+
+  const actionStatus: InAppNotification['actionStatus'] =
+    params.role === 'admin'
+      ? 'allowed_admin'
+      : params.role === 'parent'
+      ? 'allowed_parent'
+      : 'allowed_student';
+
+  // Update clicked notification
+  if (params.notificationId) {
+    await updateDoc(doc(db, 'notifications', params.notificationId), {
+      read: true,
+      actionStatus,
+    }).catch(() => {});
+  } else {
+    // Also mark any pending notifications for this requester email as allowed
+    try {
+      const pendingNotifsSnap = await getDocs(
+        query(collection(db, 'notifications'), where('requesterEmail', '==', cleanEmail))
+      );
+      await Promise.all(
+        pendingNotifsSnap.docs
+          .filter((d) => d.data().actionStatus === 'pending')
+          .map((d) =>
+            updateDoc(d.ref, {
+              read: true,
+              actionStatus,
+            })
+          )
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // Update matching loginAttempt outcome
+  if (params.attemptId) {
+    await updateDoc(doc(db, 'loginAttempts', params.attemptId), {
+      outcome: params.role,
+    }).catch(() => {});
+  }
+
+  return invite;
 }
 
 export async function deleteRoleInvite(inviteId: string): Promise<void> {
@@ -1306,7 +1513,7 @@ export async function recordLoginAttemptAndNotifyAdmins(params: {
       params.attemptedAdminId && !params.adminIdValid
         ? ' • Entered non-matching Admin ID (fell back to standard login)'
         : '';
-    await setDoc(doc(db, 'notifications', notifId), {
+    const notifPayload: Record<string, any> = {
       id: notifId,
       recipientRole: 'admin',
       recipientEmail: '',
@@ -1314,8 +1521,16 @@ export async function recordLoginAttemptAndNotifyAdmins(params: {
       message: `Outcome: ${outcomeLabels[params.outcome]}${adminIdNote}`,
       type: 'system',
       read: false,
+      requesterUid: params.uid,
+      requesterEmail: cleanEmail,
+      requesterName: safeName,
+      attemptId,
       createdAt: serverTimestamp(),
-    });
+    };
+    if (params.outcome === 'pending') {
+      notifPayload.actionStatus = 'pending';
+    }
+    await setDoc(doc(db, 'notifications', notifId), notifPayload);
   } catch (err) {
     console.warn('Admin login notification write error:', err);
   }

@@ -16,7 +16,7 @@ export interface UserProfile {
 export interface RoleInvite {
   id: string;
   email: string;
-  role: 'student' | 'parent';
+  role: 'admin' | 'student' | 'parent';
   studentId?: string;
   studentName?: string;
   createdBy: string;
@@ -308,6 +308,11 @@ export interface InAppNotification {
   message: string;
   type: 'fee' | 'attendance' | 'homework' | 'exam' | 'announcement' | 'system';
   read: boolean;
+  requesterUid?: string;
+  requesterEmail?: string;
+  requesterName?: string;
+  attemptId?: string;
+  actionStatus?: 'pending' | 'allowed_student' | 'allowed_parent' | 'allowed_admin';
   createdAt: any;
 }
 

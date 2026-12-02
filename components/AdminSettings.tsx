@@ -22,12 +22,13 @@ import {
   createBackupSnapshot,
   exportFullDatabaseJson,
   restoreFromBackupJson,
-  readFileAsDataUrl,
+  optimizeImageAsDataUrl,
   triggerFileDownload,
   formatTimestamp,
   DEFAULT_INSTITUTE_SETTINGS,
   listRoleInvites,
   reserveEmailAddress,
+  approvePendingLoginRequest,
   deleteRoleInvite,
   listLoginAttempts,
 } from '@/lib/firestore-service';
@@ -78,9 +79,11 @@ export const AdminSettings: React.FC = () => {
 
   // Email Reservation Form
   const [reserveEmail, setReserveEmail] = useState('');
-  const [reserveRole, setReserveRole] = useState<'student' | 'parent'>('student');
+  const [reserveRole, setReserveRole] = useState<'admin' | 'student' | 'parent'>('student');
   const [reserveStudentId, setReserveStudentId] = useState('');
   const [reservingEmail, setReservingEmail] = useState(false);
+  const [attemptRoles, setAttemptRoles] = useState<Record<string, 'admin' | 'student' | 'parent'>>({});
+  const [approvingAttemptId, setApprovingAttemptId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -144,13 +147,14 @@ export const AdminSettings: React.FC = () => {
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file, 250000);
+      const dataUrl = await optimizeImageAsDataUrl(file, 5 * 1024 * 1024, 780000);
       setFormSettings((prev) => ({ ...prev, logoUrl: dataUrl }));
       setNotifyMessage({ type: 'success', text: 'Institute logo uploaded (click Save Changes to persist)' });
     } catch (err: any) {
-      setNotifyMessage({ type: 'error', text: err?.message || 'Logo image too large (max 250KB)' });
+      setNotifyMessage({ type: 'error', text: err?.message || 'Logo image could not be processed (max 5MB)' });
     }
   };
 
@@ -237,10 +241,11 @@ export const AdminSettings: React.FC = () => {
       setNotifyMessage({ type: 'error', text: 'Primary owner account role cannot be modified.' });
       return;
     }
+    const cleanStudentId = newRole === 'admin' ? '' : studentId;
     try {
-      await updateUserPermissions(targetUser, newRole, studentId, user.uid);
+      await updateUserPermissions(targetUser, newRole, cleanStudentId, user.uid);
       setUsersList((prev) =>
-        prev.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole, studentId } : u))
+        prev.map((u) => (u.uid === targetUser.uid ? { ...u, role: newRole, studentId: cleanStudentId } : u))
       );
       setNotifyMessage({
         type: 'success',
@@ -279,22 +284,29 @@ export const AdminSettings: React.FC = () => {
     }
   };
 
-  const handleQuickReserve = async (email: string, role: 'student' | 'parent') => {
+  const handleAllowAttempt = async (att: LoginAttempt) => {
     if (!user) return;
+    const chosenRole = attemptRoles[att.id] || 'student';
     try {
-      await reserveEmailAddress({
-        email,
-        role,
+      setApprovingAttemptId(att.id);
+      await approvePendingLoginRequest({
+        uid: att.uid,
+        email: att.email,
+        displayName: att.displayName,
+        role: chosenRole,
+        attemptId: att.id,
         actorUid: user.uid,
         actorName: user.name,
       });
       setNotifyMessage({
         type: 'success',
-        text: `Reserved ${email} as ${role.toUpperCase()}! They can now log in directly.`,
+        text: `Allowed ${att.email} as ${chosenRole.toUpperCase()}! They can now enter the portal.`,
       });
       await loadSettingsData();
     } catch (err: any) {
-      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to reserve email' });
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to allow user' });
+    } finally {
+      setApprovingAttemptId(null);
     }
   };
 
@@ -471,7 +483,7 @@ export const AdminSettings: React.FC = () => {
             <div className="flex-1 space-y-1.5">
               <p className="text-xs font-bold text-slate-800">Official Institute Logo</p>
               <p className="text-[11px] text-slate-500">
-                Displayed on the Header, Digital Student ID Cards, Fee Receipts, and Marksheets (PNG/JPG, max 250KB).
+                Displayed on the Header, Digital Student ID Cards, Fee Receipts, and Marksheets (PNG/JPG, max 5MB).
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <label className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
@@ -949,10 +961,10 @@ export const AdminSettings: React.FC = () => {
         <div className="pb-3 border-b border-slate-100">
           <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
             <MailPlus className="w-4 h-4 text-orange-500" />
-            Reserve Email Address (Instant Student / Parent Auto-Login)
+            Reserve Email Address (Instant Admin / Student / Parent Auto-Login)
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Pre-reserve any email address as Student or Parent. When a user signs in with that email, they are logged in immediately without needing Admin approval.
+            Pre-reserve any email address as Admin (enters without Admin ID), Student, or Parent. Users signing in with that email enter immediately without waiting for approval.
           </p>
         </div>
 
@@ -962,7 +974,7 @@ export const AdminSettings: React.FC = () => {
             <input
               type="email"
               required
-              placeholder="student.or.parent@gmail.com"
+              placeholder="user@gmail.com"
               value={reserveEmail}
               onChange={(e) => setReserveEmail(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
@@ -973,22 +985,30 @@ export const AdminSettings: React.FC = () => {
             <label className="block font-semibold text-slate-700 mb-1">Auto-Assign Role *</label>
             <select
               value={reserveRole}
-              onChange={(e) => setReserveRole(e.target.value as 'student' | 'parent')}
+              onChange={(e) => {
+                const nextRole = e.target.value as 'admin' | 'student' | 'parent';
+                setReserveRole(nextRole);
+                if (nextRole === 'admin') {
+                  setReserveStudentId('');
+                }
+              }}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-bold"
             >
               <option value="student">Student</option>
               <option value="parent">Parent</option>
+              <option value="admin">Admin (No Admin ID Needed)</option>
             </select>
           </div>
 
           <div className="sm:col-span-3">
             <label className="block font-semibold text-slate-700 mb-1">Link Student (Optional)</label>
             <select
+              disabled={reserveRole === 'admin'}
               value={reserveStudentId}
               onChange={(e) => setReserveStudentId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white disabled:opacity-50"
             >
-              <option value="">-- Optional --</option>
+              <option value="">{reserveRole === 'admin' ? '-- Not applicable for Admin --' : '-- Optional --'}</option>
               {studentsList.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.id})
@@ -1029,7 +1049,9 @@ export const AdminSettings: React.FC = () => {
                     <td className="py-2.5 px-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                          inv.role === 'student'
+                          inv.role === 'admin'
+                            ? 'bg-orange-100 text-orange-700'
+                            : inv.role === 'student'
                             ? 'bg-blue-100 text-blue-700'
                             : 'bg-emerald-100 text-emerald-700'
                         }`}
@@ -1038,7 +1060,11 @@ export const AdminSettings: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-slate-600">
-                      {inv.studentName ? `${inv.studentName} (${inv.studentId})` : inv.studentId || 'Unlinked'}
+                      {inv.role === 'admin'
+                        ? 'Full Admin Access'
+                        : inv.studentName
+                        ? `${inv.studentName} (${inv.studentId})`
+                        : inv.studentId || 'Unlinked'}
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
@@ -1081,7 +1107,7 @@ export const AdminSettings: React.FC = () => {
                   <th className="py-2.5 px-3">Outcome</th>
                   <th className="py-2.5 px-3">Admin ID Tried</th>
                   <th className="py-2.5 px-3">Time</th>
-                  <th className="py-2.5 px-3 text-right">Quick Reserve</th>
+                  <th className="py-2.5 px-3 text-right">Approve / Allow</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1122,20 +1148,29 @@ export const AdminSettings: React.FC = () => {
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       {att.outcome === 'pending' && (
-                        <div className="inline-flex gap-1.5">
+                        <div className="inline-flex items-center gap-1.5">
+                          <select
+                            value={attemptRoles[att.id] || 'student'}
+                            onChange={(e) =>
+                              setAttemptRoles((prev) => ({
+                                ...prev,
+                                [att.id]: e.target.value as 'student' | 'parent' | 'admin',
+                              }))
+                            }
+                            disabled={approvingAttemptId === att.id}
+                            className="px-2 py-1 rounded border border-slate-300 bg-white text-[10px] font-bold"
+                          >
+                            <option value="student">Student</option>
+                            <option value="parent">Parent</option>
+                            <option value="admin">Admin</option>
+                          </select>
                           <button
                             type="button"
-                            onClick={() => handleQuickReserve(att.email, 'student')}
-                            className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold"
+                            disabled={approvingAttemptId === att.id}
+                            onClick={() => handleAllowAttempt(att)}
+                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold disabled:opacity-50"
                           >
-                            + Student
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickReserve(att.email, 'parent')}
-                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold"
-                          >
-                            + Parent
+                            {approvingAttemptId === att.id ? 'Allowing...' : 'Allow'}
                           </button>
                         </div>
                       )}

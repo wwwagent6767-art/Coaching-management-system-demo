@@ -51,7 +51,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
   const [previewResult, setPreviewResult] = useState<ExamResult | null>(null);
 
-  const loadParentDashboard = useCallback(async () => {
+  const loadParentDashboard = useCallback(async (overrideChildId?: string) => {
     if (!user) return;
     try {
       setLoading(true);
@@ -64,13 +64,14 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       ]);
 
       setStudents(stuList || []);
+      const targetId = overrideChildId ?? selectedChildId;
       const activeChild =
-        (selectedChildId && (stuList || []).find((s) => s.id === selectedChildId)) ||
+        (targetId && (stuList || []).find((s) => s.id === targetId)) ||
         (linkedStudent && (stuList || []).find((s) => s.id === linkedStudent.id)) ||
         (stuList && stuList[0]) ||
         null;
       setChild(activeChild);
-      if (activeChild && activeChild.id !== selectedChildId) {
+      if (activeChild && activeChild.id !== targetId) {
         setSelectedChildId(activeChild.id);
       }
 
@@ -97,7 +98,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [user, linkedStudent?.id, selectedChildId]);
+  }, [user, linkedStudent?.id]);
 
   useEffect(() => {
     loadParentDashboard();
@@ -146,8 +147,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             <select
               value={child?.id || ''}
               onChange={(e) => {
-                setSelectedChildId(e.target.value);
-                setChild(students.find((s) => s.id === e.target.value) || null);
+                const nextId = e.target.value;
+                setSelectedChildId(nextId);
+                setChild(students.find((s) => s.id === nextId) || null);
+                loadParentDashboard(nextId);
               }}
               className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
             >

@@ -8,7 +8,7 @@ import {
   createStudent,
   updateStudent,
   deleteStudentPermanently,
-  readFileAsDataUrl,
+  optimizeImageAsDataUrl,
 } from '@/lib/firestore-service';
 import {
   Search,
@@ -128,15 +128,15 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   const handlePhotoUpload = async (file: File | undefined, isEdit: boolean) => {
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file, 250000);
+      const dataUrl = await optimizeImageAsDataUrl(file, 5 * 1024 * 1024, 780000);
       if (isEdit && editStudent) {
         setEditStudent({ ...editStudent, photoUrl: dataUrl });
       } else {
         setFormData((prev) => ({ ...prev, photoUrl: dataUrl }));
       }
-      setNotifyMessage({ type: 'success', text: 'Student photograph attached' });
+      setNotifyMessage({ type: 'success', text: 'Passport photograph uploaded and optimized' });
     } catch (err: any) {
-      setNotifyMessage({ type: 'error', text: err.message || 'Image too large (max 240KB)' });
+      setNotifyMessage({ type: 'error', text: err.message || 'Image could not be processed (max 5MB)' });
     }
   };
 
@@ -470,11 +470,15 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
                   <label className="block font-bold text-slate-800 mb-1">Student Passport Photograph</label>
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer font-semibold text-slate-700">
                     <Upload className="w-3.5 h-3.5 text-orange-600" />
-                    <span>Upload Photo (JPG/PNG, max 240KB)</span>
+                    <span>Upload Photo (JPG/PNG, max 5MB)</span>
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) => handlePhotoUpload(e.target.files?.[0], false)}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        handlePhotoUpload(f, false);
+                      }}
                       className="hidden"
                     />
                   </label>
@@ -834,11 +838,15 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
                 )}
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 cursor-pointer font-semibold">
                   <Upload className="w-3.5 h-3.5 text-orange-600" />
-                  <span>Change Photo (max 240KB)</span>
+                  <span>Change Photo (max 5MB)</span>
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(e) => handlePhotoUpload(e.target.files?.[0], true)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      handlePhotoUpload(f, true);
+                    }}
                     className="hidden"
                   />
                 </label>

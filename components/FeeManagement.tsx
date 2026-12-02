@@ -93,16 +93,20 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
       setFees(safeFeeList);
       setStudents(stuList || []);
 
-      if (stuList.length > 0 && !collectForm.studentId) {
+      if (stuList.length > 0) {
         const first = stuList[0];
         const fs = settings.feeStructures.find((f) => f.classId === first.classId);
         const monthly = fs?.tuitionFeeMonthly || 3000;
-        setCollectForm((prev) => ({
-          ...prev,
-          studentId: first.id,
-          tuitionFee: monthly,
-          paidAmount: monthly,
-        }));
+        setCollectForm((prev) =>
+          prev.studentId
+            ? prev
+            : {
+                ...prev,
+                studentId: first.id,
+                tuitionFee: monthly,
+                paidAmount: monthly,
+              }
+        );
       }
     } catch (err) {
       console.error('Failed to load fees', err);
@@ -110,7 +114,7 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [user, settings.feeStructures, collectForm.studentId, setNotifyMessage]);
+  }, [user, settings.feeStructures, setNotifyMessage]);
 
   useEffect(() => {
     loadFeeData();

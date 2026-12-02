@@ -72,9 +72,16 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
   const [resourceFilter, setResourceFilter] = useState<'all' | 'PDF Notes' | 'Classwork' | 'Learning Resource'>('all');
   const [quizzes, setQuizzes] = useState<OnlineQuiz[]>([]);
   const [results, setResults] = useState<ExamResult[]>([]);
-  const [attendancePct, setAttendancePct] = useState<number>(0);
+  const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const selectedStudentIdRef = React.useRef(selectedStudentId);
+  const selectedClassIdRef = React.useRef(selectedClassId);
+  useEffect(() => {
+    selectedStudentIdRef.current = selectedStudentId;
+    selectedClassIdRef.current = selectedClassId;
+  }, [selectedStudentId, selectedClassId]);
 
   // Admin Modals
   const [showMaterialModal, setShowMaterialModal] = useState(false);
@@ -144,42 +151,64 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
       ]);
 
       setStudents(stuList);
+      const currentStuId = selectedStudentIdRef.current;
       const activeStu =
-        (selectedStudentId && stuList.find((s) => s.id === selectedStudentId)) ||
+        (currentStuId && stuList.find((s) => s.id === currentStuId)) ||
         (linkedStudent && stuList.find((s) => s.id === linkedStudent.id)) ||
         stuList[0] ||
         null;
       setSelectedStudent(activeStu);
-      if (activeStu && activeStu.id !== selectedStudentId) {
+      if (activeStu && activeStu.id !== currentStuId) {
         setSelectedStudentId(activeStu.id);
       }
 
-      const clsId = user.role === 'admin' ? selectedClassId : activeStu?.classId || settings.classes[0]?.id || 'class-10';
-      if (activeStu && user.role !== 'admin') setSelectedClassId(activeStu.classId);
+      const clsId =
+        user.role === 'admin'
+          ? selectedClassIdRef.current
+          : activeStu?.classId || settings.classes[0]?.id || 'class-10';
+      if (activeStu && user.role !== 'admin') {
+        setSelectedClassId(activeStu.classId);
+      }
 
       const tt = await getTimetable(clsId);
       setTimetable(tt?.slots || []);
       setMaterials(matList || []);
       setQuizzes(quizList || []);
       setResults(resList || []);
+      setAttendanceRecords(attList || []);
 
-      const stuAtt = activeStu ? attList.filter((a) => a.studentId === activeStu.id) : [];
-      const pres = stuAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
-      setAttendancePct(stuAtt.length > 0 ? Math.round((pres / stuAtt.length) * 100) : 0);
-
-      if (stuList.length > 0 && !resultForm.studentId) {
-        setResultForm((prev) => ({ ...prev, studentId: stuList[0].id }));
+      if (stuList.length > 0) {
+        setResultForm((prev) => (prev.studentId ? prev : { ...prev, studentId: stuList[0].id }));
       }
     } catch (err) {
       console.error('Failed to load learning portal:', err);
     } finally {
       setLoading(false);
     }
-  }, [user, linkedStudent?.id, selectedClassId, selectedStudentId]);
+  }, [user, linkedStudent?.id]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!user || !selectedClassId) return;
+    let cancelled = false;
+    getTimetable(selectedClassId)
+      .then((tt) => {
+        if (!cancelled) setTimetable(tt?.slots || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedClassId]);
+
+  const attendancePct = React.useMemo(() => {
+    const stuAtt = selectedStudent ? attendanceRecords.filter((a) => a.studentId === selectedStudent.id) : [];
+    const pres = stuAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
+    return stuAtt.length > 0 ? Math.round((pres / stuAtt.length) * 100) : 0;
+  }, [attendanceRecords, selectedStudent]);
 
   const handleUploadMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
