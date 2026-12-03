@@ -7,6 +7,8 @@ import {
   listAnnouncements,
   saveAnnouncement,
   deleteAnnouncement,
+  toggleAnnouncementPin,
+  triggerFileDownload,
   formatTimestamp,
 } from '@/lib/firestore-service';
 import {
@@ -20,6 +22,9 @@ import {
   Users,
   CheckCircle2,
   Info,
+  Pin,
+  Search,
+  Download,
 } from 'lucide-react';
 
 interface AnnouncementPortalProps {
@@ -37,6 +42,9 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [audienceFilter, setAudienceFilter] = useState<'all_roles' | 'all' | 'students' | 'parents'>('all_roles');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'Normal' | 'High' | 'Urgent'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const [showFormModal, setShowFormModal] = useState(isAddModalOpen);
   const [editingNoticeId, setEditingNoticeId] = useState<string | null>(null);
@@ -63,7 +71,12 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
       setLoading(true);
       const list = await listAnnouncements(user.role);
       const safeList = [...(list || [])];
-      safeList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
+      safeList.sort((a, b) => {
+        if (Boolean(b.pinned) !== Boolean(a.pinned)) {
+          return b.pinned ? 1 : -1;
+        }
+        return (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0);
+      });
       setAnnouncements(safeList);
     } catch (err) {
       console.error('Failed to load announcements', err);
@@ -77,9 +90,16 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
     loadAnnouncements();
   }, [loadAnnouncements]);
 
-  const visibleAnnouncements = announcements.filter(
-    (ann) => categoryFilter === 'all' || ann.category === categoryFilter
-  );
+  const visibleAnnouncements = announcements.filter((ann) => {
+    if (categoryFilter !== 'all' && ann.category !== categoryFilter) return false;
+    if (audienceFilter !== 'all_roles' && ann.targetRole !== audienceFilter) return false;
+    if (priorityFilter !== 'all' && ann.priority !== priorityFilter) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      return ann.title.toLowerCase().includes(q) || ann.content.toLowerCase().includes(q);
+    }
+    return true;
+  });
 
   const handleSaveAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,6 +149,38 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
     } catch {
       setNotifyMessage({ type: 'error', text: 'Error deleting notice' });
     }
+  };
+
+  const handleTogglePin = async (ann: Announcement) => {
+    try {
+      const nextPinned = !ann.pinned;
+      await toggleAnnouncementPin(ann.id, nextPinned);
+      setNotifyMessage({
+        type: 'success',
+        text: nextPinned ? 'Notice pinned to top!' : 'Notice unpinned.',
+      });
+      await loadAnnouncements();
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to update pin status' });
+    }
+  };
+
+  const handleDownloadCircular = (ann: Announcement) => {
+    const content = [
+      'EXPERT EDUCATION POINT - OFFICIAL NOTICE CIRCULAR',
+      `Notice ID: ${ann.id}`,
+      `Date: ${new Date(formatTimestamp(ann.publishedAt)).toLocaleDateString()}`,
+      `Category: ${ann.category} | Priority: ${ann.priority}`,
+      `Audience: ${ann.targetRole}`,
+      '--------------------------------------------------',
+      ann.title.toUpperCase(),
+      '',
+      ann.content,
+      '',
+      `Issued By: ${ann.publishedBy}`,
+    ].join('\n');
+    triggerFileDownload(`Circular_${ann.title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}.txt`, '', content);
+    setNotifyMessage({ type: 'success', text: 'Official circular downloaded!' });
   };
 
   const getPriorityBadge = (priority: Announcement['priority']) => {
@@ -186,22 +238,59 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
         )}
       </div>
 
-      {/* Category Filter Chips */}
-      <div className="flex flex-wrap items-center gap-2 bg-white p-3 rounded-xl border border-slate-200 shadow-sm text-xs">
-        <span className="font-bold text-slate-500 uppercase tracking-wider text-[11px] mr-1">Category:</span>
-        {['all', 'General', 'Exam', 'Holiday', 'Urgent', 'Academic'].map((cat) => (
-          <button
-            key={cat}
-            onClick={() => setCategoryFilter(cat)}
-            className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
-              categoryFilter === cat
-                ? 'bg-orange-600 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+      {/* Search, Audience & Category Filters */}
+      <div className="space-y-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search announcements..."
+              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            />
+          </div>
+
+          <select
+            value={audienceFilter}
+            onChange={(e) => setAudienceFilter(e.target.value as any)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
           >
-            {cat === 'all' ? t.all : cat}
-          </button>
-        ))}
+            <option value="all_roles">Audience: All Roles</option>
+            <option value="all">Public Broadcast</option>
+            <option value="students">Students Only</option>
+            <option value="parents">Parents Only</option>
+          </select>
+
+          <select
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value as any)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+          >
+            <option value="all">Priority: All Levels</option>
+            <option value="Urgent">Urgent Only</option>
+            <option value="High">High Priority</option>
+            <option value="Normal">Normal</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+          <span className="font-bold text-slate-500 uppercase tracking-wider text-[11px] mr-1">Category:</span>
+          {['all', 'General', 'Exam', 'Holiday', 'Urgent', 'Academic'].map((cat) => (
+            <button
+              key={cat}
+              onClick={() => setCategoryFilter(cat)}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                categoryFilter === cat
+                  ? 'bg-orange-600 text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {cat === 'all' ? t.all : cat}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Notices Feed */}
@@ -218,11 +307,20 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
             <div
               key={ann.id}
               className={`bg-white rounded-2xl p-5 shadow-sm border transition-all ${
-                ann.priority === 'Urgent' ? 'border-red-200 bg-red-50/20' : 'border-slate-200'
+                ann.pinned
+                  ? 'border-orange-300 ring-1 ring-orange-200 bg-orange-50/20'
+                  : ann.priority === 'Urgent'
+                  ? 'border-red-200 bg-red-50/20'
+                  : 'border-slate-200'
               }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div className="flex flex-wrap items-center gap-2">
+                  {ann.pinned && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-orange-600 text-white">
+                      <Pin className="w-3 h-3" /> Pinned
+                    </span>
+                  )}
                   {getPriorityBadge(ann.priority)}
                   <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-100 text-orange-800">
                     {ann.category}
@@ -241,8 +339,26 @@ export const AnnouncementPortal: React.FC<AnnouncementPortalProps> = ({
                 <div className="flex items-center gap-2 text-[11px] text-slate-400">
                   <Calendar className="w-3.5 h-3.5" />
                   <span>{new Date(formatTimestamp(ann.publishedAt)).toLocaleDateString()}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCircular(ann)}
+                    className="p-1 rounded text-slate-500 hover:text-orange-600 transition-colors"
+                    title="Download Official Circular"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
                   {user?.role === 'admin' && (
-                    <div className="flex items-center gap-1 ml-2">
+                    <div className="flex items-center gap-1 ml-1">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(ann)}
+                        className={`p-1 rounded transition-colors ${
+                          ann.pinned ? 'text-orange-600 bg-orange-100' : 'text-slate-400 hover:text-orange-600'
+                        }`}
+                        title={ann.pinned ? 'Unpin Notice' : 'Pin Notice to Top'}
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         onClick={() => handleOpenEdit(ann)}
                         className="p-1 rounded text-slate-400 hover:text-blue-600 transition-colors"

@@ -9,6 +9,8 @@ import {
   updateStudent,
   deleteStudentPermanently,
   optimizeImageAsDataUrl,
+  bulkUpdateStudentsBatch,
+  triggerFileDownload,
 } from '@/lib/firestore-service';
 import {
   Search,
@@ -23,6 +25,8 @@ import {
   Upload,
   AlertTriangle,
   Users,
+  Download,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 interface StudentManagementProps {
@@ -44,6 +48,11 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('all');
   const [batchFilter, setBatchFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | Student['status']>('all');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [bulkClassId, setBulkClassId] = useState('');
+  const [bulkBatchId, setBulkBatchId] = useState('');
+  const [bulkStatus, setBulkStatus] = useState<'' | Student['status']>('');
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(isAddModalOpen);
@@ -112,6 +121,7 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   const filteredStudents = allStudents.filter((s) => {
     if (classFilter !== 'all' && s.classId !== classFilter) return false;
     if (batchFilter !== 'all' && s.batchId !== batchFilter) return false;
+    if (statusFilter !== 'all' && s.status !== statusFilter) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
       return (
@@ -201,6 +211,74 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
     }
   };
 
+  const handleToggleSelectStudent = (id: string) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleIds = filteredStudents.map((s) => s.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedStudentIds.includes(id));
+    setSelectedStudentIds(allSelected ? [] : visibleIds);
+  };
+
+  const handleApplyBulkUpdate = async () => {
+    if (!user || selectedStudentIds.length === 0) return;
+    if (!bulkClassId && !bulkBatchId && !bulkStatus) {
+      setNotifyMessage({ type: 'info', text: 'Choose a target class, batch, or status first.' });
+      return;
+    }
+    try {
+      setSaving(true);
+      const cls = classes.find((c) => c.id === bulkClassId);
+      const bat = batches.find((b) => b.id === bulkBatchId);
+      const updatedCount = await bulkUpdateStudentsBatch({
+        studentIds: selectedStudentIds,
+        targetClassId: cls?.id,
+        targetClassName: cls?.name,
+        targetBatchId: bat?.id,
+        targetBatchName: bat?.name,
+        targetStatus: bulkStatus || undefined,
+        actorName: user.name,
+      });
+      setNotifyMessage({ type: 'success', text: `Updated ${updatedCount} selected student(s) in Firestore` });
+      setSelectedStudentIds([]);
+      setBulkClassId('');
+      setBulkBatchId('');
+      setBulkStatus('');
+      await loadStudents();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Bulk update failed' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExportStudentsCsv = () => {
+    const rows = [
+      ['Student ID', 'Roll No', 'Name', 'Class', 'Batch', 'Phone', 'Email', 'Parent Name', 'Parent Phone', 'Parent Email', 'Status', 'Counselor Notes'],
+      ...filteredStudents.map((s) => [
+        s.id,
+        s.rollNumber,
+        s.name,
+        s.className,
+        s.batchName,
+        s.phone,
+        s.email || '',
+        s.fatherName || '',
+        s.parentPhone || '',
+        s.parentEmail || '',
+        s.status,
+        s.counselorNotes || '',
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    triggerFileDownload(`student-roster-${new Date().toISOString().slice(0, 10)}.csv`, URL.createObjectURL(blob));
+    setNotifyMessage({ type: 'success', text: `Exported ${filteredStudents.length} student record(s)` });
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Action Bar */}
@@ -213,24 +291,34 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
             </span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Register real students, auto-generate unique IDs, manage parent portal invites, and permanently delete archived IDs
+            Register real students, bulk promote batches, track counselor notes, and export clean CSV rosters
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            setFormData(getInitialForm());
-            setShowAddModal(true);
-          }}
-          className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-orange-600/20 transition-all shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>{t.actionAddStudent}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            onClick={handleExportStudentsCsv}
+            className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-4 h-4 text-emerald-600" />
+            <span>Export CSV</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setFormData(getInitialForm());
+              setShowAddModal(true);
+            }}
+            className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-orange-600/20 transition-all shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{t.actionAddStudent}</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters & Search */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
           <input
@@ -271,7 +359,75 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
             ))}
           </select>
         </div>
+
+        <div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | Student['status'])}
+            className="w-full py-2 px-3 text-xs sm:text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+          >
+            <option value="all">All Statuses</option>
+            <option value="Active">Active Only</option>
+            <option value="Inactive">Inactive Only</option>
+            <option value="Alumni">Alumni Only</option>
+          </select>
+        </div>
       </div>
+
+      {/* Bulk Promotion / Transfer Toolbar */}
+      {selectedStudentIds.length > 0 && (
+        <div className="bg-slate-900 text-white p-4 rounded-xl border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold">
+            <ArrowRightLeft className="w-4 h-4 text-orange-400" />
+            <span>{selectedStudentIds.length} Student(s) Selected for Bulk Update:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={bulkClassId}
+              onChange={(e) => setBulkClassId(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white"
+            >
+              <option value="">Keep Current Class</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <select
+              value={bulkBatchId}
+              onChange={(e) => setBulkBatchId(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white"
+            >
+              <option value="">Keep Current Batch</option>
+              {batches.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+            <select
+              value={bulkStatus}
+              onChange={(e) => setBulkStatus(e.target.value as '' | Student['status'])}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white"
+            >
+              <option value="">Keep Current Status</option>
+              <option value="Active">Set Active</option>
+              <option value="Inactive">Set Inactive</option>
+              <option value="Alumni">Promote to Alumni</option>
+            </select>
+            <button
+              onClick={handleApplyBulkUpdate}
+              disabled={saving}
+              className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold disabled:opacity-50"
+            >
+              {saving ? 'Applying...' : 'Apply Batch Update'}
+            </button>
+            <button
+              onClick={() => setSelectedStudentIds([])}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Portal Invite Confirmation Banner */}
       {createdBanner && (
@@ -304,6 +460,18 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
           <table className="w-full text-left text-xs sm:text-sm">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px] sm:text-xs">
               <tr>
+                <th className="py-3.5 px-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={
+                      filteredStudents.length > 0 &&
+                      filteredStudents.every((s) => selectedStudentIds.includes(s.id))
+                    }
+                    onChange={handleToggleSelectAllVisible}
+                    aria-label="Select all visible students"
+                    className="rounded border-slate-300"
+                  />
+                </th>
                 <th className="py-3.5 px-4">{t.studentName}</th>
                 <th className="py-3.5 px-4">{t.studentId}</th>
                 <th className="py-3.5 px-4">{t.classAndBatch}</th>
@@ -316,13 +484,13 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     {t.loading}
                   </td>
                 </tr>
               ) : filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     <Users className="w-10 h-10 mx-auto text-slate-300 mb-2" />
                     <p className="font-semibold text-slate-600">
                       {allStudents.length === 0
@@ -334,6 +502,15 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
               ) : (
                 filteredStudents.map((student) => (
                   <tr key={student.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3.5 px-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedStudentIds.includes(student.id)}
+                        onChange={() => handleToggleSelectStudent(student.id)}
+                        aria-label={`Select ${student.name}`}
+                        className="rounded border-slate-300"
+                      />
+                    </td>
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-3">
                         {student.photoUrl ? (
@@ -786,6 +963,10 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
                 <span className="text-slate-400 block text-[10px] uppercase font-semibold">Address</span>
                 <span className="text-slate-700">{viewStudent.address || 'N/A'}</span>
               </div>
+              <div className="col-span-2 pt-2 border-t border-slate-100">
+                <span className="text-slate-400 block text-[10px] uppercase font-semibold">Counselor / Academic Remarks</span>
+                <span className="text-slate-700 text-xs">{viewStudent.counselorNotes || 'No remarks recorded yet.'}</span>
+              </div>
             </div>
 
             <div className="flex justify-between items-center pt-3 border-t border-slate-100">
@@ -1013,6 +1194,17 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
                     rows={2}
                     value={editStudent.address}
                     onChange={(e) => setEditStudent({ ...editStudent, address: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">Counselor Notes & Academic Remarks</label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    placeholder="Track strengths, scholarship notes, or parent counseling feedback..."
+                    value={editStudent.counselorNotes || ''}
+                    onChange={(e) => setEditStudent({ ...editStudent, counselorNotes: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300"
                   />
                 </div>

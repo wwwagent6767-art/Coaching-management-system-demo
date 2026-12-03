@@ -9,6 +9,7 @@ import {
   Student,
   RoleInvite,
   LoginAttempt,
+  ActivityLog,
 } from '@/lib/types';
 import {
   getOrInitSettings,
@@ -31,6 +32,9 @@ import {
   approvePendingLoginRequest,
   deleteRoleInvite,
   listLoginAttempts,
+  deleteLoginAttempt,
+  getActivityLogs,
+  deleteActivityLog,
 } from '@/lib/firestore-service';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '@/lib/firebase';
 import {
@@ -51,6 +55,8 @@ import {
   X,
   MailPlus,
   Activity,
+  Search,
+  History,
 } from 'lucide-react';
 
 export const AdminSettings: React.FC = () => {
@@ -71,6 +77,11 @@ export const AdminSettings: React.FC = () => {
   const [studentsList, setStudentsList] = useState<Student[]>([]);
   const [invites, setInvites] = useState<RoleInvite[]>([]);
   const [loginAttempts, setLoginAttempts] = useState<LoginAttempt[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'pending' | 'student' | 'parent' | 'admin'>('all');
+  const [attemptOutcomeFilter, setAttemptOutcomeFilter] = useState<'all' | 'pending' | 'allowed'>('all');
+  const [activityTypeFilter, setActivityTypeFilter] = useState<'all' | ActivityLog['type']>('all');
   const [storageStats, setStorageStats] = useState({
     totalStudents: 0,
     totalFeeRecords: 0,
@@ -84,6 +95,7 @@ export const AdminSettings: React.FC = () => {
   const [reservingEmail, setReservingEmail] = useState(false);
   const [attemptRoles, setAttemptRoles] = useState<Record<string, 'admin' | 'student' | 'parent'>>({});
   const [approvingAttemptId, setApprovingAttemptId] = useState<string | null>(null);
+  const [promotingUserUid, setPromotingUserUid] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -104,7 +116,7 @@ export const AdminSettings: React.FC = () => {
     if (!user || user.role !== 'admin') return;
     try {
       setLoading(true);
-      const [loadedSettings, allUsers, stuList, feeList, attList, backupList, inviteList, attemptList] =
+      const [loadedSettings, allUsers, stuList, feeList, attList, backupList, inviteList, attemptList, logsList] =
         await Promise.all([
           getOrInitSettings(true),
           listAllUsers().catch(() => [] as UserProfile[]),
@@ -114,6 +126,7 @@ export const AdminSettings: React.FC = () => {
           listBackups().catch(() => [] as BackupRecord[]),
           listRoleInvites().catch(() => [] as RoleInvite[]),
           listLoginAttempts().catch(() => [] as LoginAttempt[]),
+          getActivityLogs().catch(() => [] as ActivityLog[]),
         ]);
 
       setFormSettings({
@@ -128,6 +141,7 @@ export const AdminSettings: React.FC = () => {
       setStudentsList(stuList || []);
       setInvites(inviteList || []);
       setLoginAttempts(attemptList || []);
+      setActivityLogs(logsList || []);
       setStorageStats({
         totalStudents: (stuList || []).length,
         totalFeeRecords: (feeList || []).length,
@@ -284,9 +298,12 @@ export const AdminSettings: React.FC = () => {
     }
   };
 
-  const handleAllowAttempt = async (att: LoginAttempt) => {
+  const handleAllowAttempt = async (
+    att: LoginAttempt,
+    overrideRole?: 'admin' | 'student' | 'parent'
+  ) => {
     if (!user) return;
-    const chosenRole = attemptRoles[att.id] || 'student';
+    const chosenRole = overrideRole || attemptRoles[att.id] || 'student';
     try {
       setApprovingAttemptId(att.id);
       await approvePendingLoginRequest({
@@ -308,6 +325,71 @@ export const AdminSettings: React.FC = () => {
     } finally {
       setApprovingAttemptId(null);
     }
+  };
+
+  const handleAllowUserAsAdmin = async (targetUser: UserProfile) => {
+    if (!user) return;
+    try {
+      setPromotingUserUid(targetUser.uid);
+      await approvePendingLoginRequest({
+        uid: targetUser.uid,
+        email: targetUser.email,
+        displayName: targetUser.name,
+        role: 'admin',
+        actorUid: user.uid,
+        actorName: user.name,
+      });
+      setNotifyMessage({
+        type: 'success',
+        text: `${targetUser.name} (${targetUser.email}) admitted as Institute Admin!`,
+      });
+      await loadSettingsData();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to admit user as Admin' });
+    } finally {
+      setPromotingUserUid(null);
+    }
+  };
+
+  const handleDeleteAttempt = async (attemptId: string) => {
+    try {
+      await deleteLoginAttempt(attemptId);
+      setLoginAttempts((prev) => prev.filter((a) => a.id !== attemptId));
+      setNotifyMessage({ type: 'info', text: 'Login attempt log deleted.' });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to delete login attempt' });
+    }
+  };
+
+  const handleDeleteActivity = async (logId: string) => {
+    try {
+      await deleteActivityLog(logId);
+      setActivityLogs((prev) => prev.filter((l) => l.id !== logId));
+      setNotifyMessage({ type: 'info', text: 'Audit log entry deleted.' });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to delete audit log' });
+    }
+  };
+
+  const handleExportUsersCsv = () => {
+    const header = 'UID,Name,Email,Role,Linked Student ID\n';
+    const rows = usersList
+      .map((u) => `"${u.uid}","${u.name}","${u.email}","${u.role}","${u.studentId || ''}"`)
+      .join('\n');
+    triggerFileDownload(`portal_users_${new Date().toISOString().slice(0, 10)}.csv`, '', header + rows);
+    setNotifyMessage({ type: 'success', text: `Exported ${usersList.length} portal user(s) to CSV` });
+  };
+
+  const handleExportAuditCsv = () => {
+    const header = 'ID,Type,Title,Detail,Actor,Timestamp\n';
+    const rows = filteredActivityLogs
+      .map(
+        (l) =>
+          `"${l.id}","${l.type}","${l.title.replace(/"/g, '""')}","${l.detail.replace(/"/g, '""')}","${l.actorName}","${formatTimestamp(l.createdAt)}"`
+      )
+      .join('\n');
+    triggerFileDownload(`audit_logs_${new Date().toISOString().slice(0, 10)}.csv`, '', header + rows);
+    setNotifyMessage({ type: 'success', text: `Exported ${filteredActivityLogs.length} audit log row(s)` });
   };
 
   const handleDeleteInvite = async (inviteId: string) => {
@@ -377,6 +459,25 @@ export const AdminSettings: React.FC = () => {
       setRestoringBackup(false);
     }
   };
+
+  const filteredUsers = usersList.filter((u) => {
+    if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+    if (userSearch.trim()) {
+      const q = userSearch.toLowerCase();
+      return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const filteredLoginAttempts = loginAttempts.filter((att) => {
+    if (attemptOutcomeFilter === 'pending' && att.outcome !== 'pending') return false;
+    if (attemptOutcomeFilter === 'allowed' && att.outcome === 'pending') return false;
+    return true;
+  });
+
+  const filteredActivityLogs = activityLogs.filter(
+    (l) => activityTypeFilter === 'all' || l.type === activityTypeFilter
+  );
 
   if (loading) {
     return (
@@ -872,18 +973,51 @@ export const AdminSettings: React.FC = () => {
 
       {/* Section 4: User Permissions & Role Assignment */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-        <div className="mb-4 pb-3 border-b border-slate-100">
-          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-orange-500" />
-            User Permissions & Role Access Control
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Approve pending Google logins or assign Admin / Student / Parent access roles and link accounts to Student IDs
-          </p>
+        <div className="mb-4 pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-orange-500" />
+              User Permissions & Role Access Control
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Approve pending Google logins, admit new Admins in one click, or link accounts to Student IDs
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleExportUsersCsv}
+            className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 self-start sm:self-center"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-600" /> Export Users CSV
+          </button>
         </div>
 
-        {usersList.length === 0 ? (
-          <p className="text-xs text-slate-400 py-6 text-center">No signed-in user accounts found yet.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4 text-xs">
+          <div className="relative sm:col-span-2">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+              placeholder="Search user name or email..."
+              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            />
+          </div>
+          <select
+            value={userRoleFilter}
+            onChange={(e) => setUserRoleFilter(e.target.value as any)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+          >
+            <option value="all">Filter Role: All ({usersList.length})</option>
+            <option value="pending">Pending Approval</option>
+            <option value="admin">Admins</option>
+            <option value="student">Students</option>
+            <option value="parent">Parents</option>
+          </select>
+        </div>
+
+        {filteredUsers.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">No matching user accounts found.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -892,10 +1026,11 @@ export const AdminSettings: React.FC = () => {
                   <th className="py-2.5 px-3">User Name & Email</th>
                   <th className="py-2.5 px-3">Role Permission</th>
                   <th className="py-2.5 px-3">Linked Student Record</th>
+                  <th className="py-2.5 px-3 text-right">Quick Admit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {usersList.map((u) => {
+                {filteredUsers.map((u) => {
                   const isOwner = u.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
                   return (
                     <tr key={u.uid} className="hover:bg-slate-50/70">
@@ -946,6 +1081,23 @@ export const AdminSettings: React.FC = () => {
                             </option>
                           ))}
                         </select>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        {u.role !== 'admin' ? (
+                          <button
+                            type="button"
+                            disabled={promotingUserUid === u.uid}
+                            onClick={() => handleAllowUserAsAdmin(u)}
+                            className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm disabled:opacity-50"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>{promotingUserUid === u.uid ? 'Admitting...' : 'Allow as Admin'}</span>
+                          </button>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 text-[10px] font-bold uppercase">
+                            Admin Active
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1086,18 +1238,34 @@ export const AdminSettings: React.FC = () => {
 
       {/* Section 4C: Login Tries Monitor */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-        <div className="mb-4 pb-3 border-b border-slate-100">
-          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <Activity className="w-4 h-4 text-orange-500" />
-            Login Attempts & Admin Alerts Log
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Every sign-in try notifies Admins in real time and is recorded here for verification or quick email reservation
-          </p>
+        <div className="mb-4 pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <Activity className="w-4 h-4 text-orange-500" />
+              Login Attempts & Admin Alerts Log
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Every sign-in try notifies Admins in real time and allows instant approval or Admin admission
+            </p>
+          </div>
+          <div className="flex rounded-lg border border-slate-200 overflow-hidden text-xs font-bold shrink-0">
+            {(['all', 'pending', 'allowed'] as const).map((status) => (
+              <button
+                key={status}
+                type="button"
+                onClick={() => setAttemptOutcomeFilter(status)}
+                className={`px-3 py-1.5 capitalize ${
+                  attemptOutcomeFilter === status ? 'bg-slate-900 text-white' : 'bg-white text-slate-600'
+                }`}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {loginAttempts.length === 0 ? (
-          <p className="text-xs text-slate-400 py-6 text-center">No login attempts recorded yet.</p>
+        {filteredLoginAttempts.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">No login attempts matching filter.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -1111,7 +1279,7 @@ export const AdminSettings: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {loginAttempts.map((att) => (
+                {filteredLoginAttempts.map((att) => (
                   <tr key={att.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-3">
                       <div className="font-bold text-slate-900">{att.displayName}</div>
@@ -1147,38 +1315,129 @@ export const AdminSettings: React.FC = () => {
                       {new Date(formatTimestamp(att.createdAt)).toLocaleString()}
                     </td>
                     <td className="py-2.5 px-3 text-right">
-                      {att.outcome === 'pending' && (
-                        <div className="inline-flex items-center gap-1.5">
-                          <select
-                            value={attemptRoles[att.id] || 'student'}
-                            onChange={(e) =>
-                              setAttemptRoles((prev) => ({
-                                ...prev,
-                                [att.id]: e.target.value as 'student' | 'parent' | 'admin',
-                              }))
-                            }
-                            disabled={approvingAttemptId === att.id}
-                            className="px-2 py-1 rounded border border-slate-300 bg-white text-[10px] font-bold"
-                          >
-                            <option value="student">Student</option>
-                            <option value="parent">Parent</option>
-                            <option value="admin">Admin</option>
-                          </select>
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {att.outcome === 'pending' && (
+                          <>
+                            <select
+                              value={attemptRoles[att.id] || 'student'}
+                              onChange={(e) =>
+                                setAttemptRoles((prev) => ({
+                                  ...prev,
+                                  [att.id]: e.target.value as 'student' | 'parent' | 'admin',
+                                }))
+                              }
+                              disabled={approvingAttemptId === att.id}
+                              className="px-2 py-1 rounded border border-slate-300 bg-white text-[10px] font-bold"
+                            >
+                              <option value="student">Student</option>
+                              <option value="parent">Parent</option>
+                              <option value="admin">Admin</option>
+                            </select>
+                            <button
+                              type="button"
+                              disabled={approvingAttemptId === att.id}
+                              onClick={() => handleAllowAttempt(att)}
+                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold disabled:opacity-50"
+                            >
+                              {approvingAttemptId === att.id ? 'Allowing...' : 'Allow'}
+                            </button>
+                          </>
+                        )}
+                        {att.outcome !== 'admin' && att.outcome !== 'admin_via_id' && (
                           <button
                             type="button"
                             disabled={approvingAttemptId === att.id}
-                            onClick={() => handleAllowAttempt(att)}
-                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold disabled:opacity-50"
+                            onClick={() => handleAllowAttempt(att, 'admin')}
+                            className="px-2.5 py-1 rounded bg-orange-600 hover:bg-orange-500 text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
                           >
-                            {approvingAttemptId === att.id ? 'Allowing...' : 'Allow'}
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>{approvingAttemptId === att.id ? 'Admitting...' : 'Allow as Admin'}</span>
                           </button>
-                        </div>
-                      )}
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAttempt(att.id)}
+                          className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          title="Delete Attempt Log"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Section 4D: Live Activity Audit Trail */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
+        <div className="mb-4 pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <History className="w-4 h-4 text-orange-500" />
+              Live Institute Activity Audit Trail
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Immutable Firestore audit log of admissions, fee invoices, announcements, and admin actions
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={activityTypeFilter}
+              onChange={(e) => setActivityTypeFilter(e.target.value as any)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold"
+            >
+              <option value="all">All Categories ({activityLogs.length})</option>
+              <option value="student">Admissions</option>
+              <option value="fee">Fees</option>
+              <option value="attendance">Attendance</option>
+              <option value="homework">Homework</option>
+              <option value="announcement">Notices</option>
+              <option value="system">System</option>
+            </select>
+            <button
+              type="button"
+              onClick={handleExportAuditCsv}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5 text-orange-400" /> Export CSV
+            </button>
+          </div>
+        </div>
+
+        {filteredActivityLogs.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">No audit logs recorded yet.</p>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {filteredActivityLogs.slice(0, 50).map((log) => (
+              <div
+                key={log.id}
+                className="p-3 rounded-xl border border-slate-100 bg-slate-50/70 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-800 text-[10px] font-bold uppercase">
+                      {log.type}
+                    </span>
+                    <span className="font-bold text-slate-900 truncate">{log.title}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {log.detail} • <span className="text-slate-400">{log.actorName} • {new Date(formatTimestamp(log.createdAt)).toLocaleString()}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteActivity(log.id)}
+                  className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                  title="Delete Log Entry"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
       </div>

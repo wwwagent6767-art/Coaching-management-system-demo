@@ -13,6 +13,9 @@ import {
   ShieldCheck,
   IdCard,
   Users,
+  Search,
+  Copy,
+  Palette,
 } from 'lucide-react';
 
 interface DigitalIdCardProps {
@@ -28,6 +31,9 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
   );
   const [cardSide, setCardSide] = useState<'front' | 'back'>('front');
   const [batchPrintMode, setBatchPrintMode] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [classFilter, setClassFilter] = useState('all');
+  const [cardTheme, setCardTheme] = useState<'navy' | 'emerald' | 'slate'>('navy');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -71,6 +77,62 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
     loadStudents();
   }, [loadStudents]);
 
+  const themeConfig = {
+    navy: {
+      label: 'Navy & Saffron',
+      gradient: 'from-slate-900 via-slate-900 to-slate-950',
+      badge: 'bg-orange-500 text-white',
+      accentText: 'text-orange-300',
+      accentBorder: 'border-orange-500',
+      htmlFrontBg: 'linear-gradient(180deg, #0f172a 0%, #020617 100%)',
+      htmlAccent: '#f97316',
+    },
+    emerald: {
+      label: 'Emerald Scholar',
+      gradient: 'from-emerald-950 via-slate-900 to-slate-950',
+      badge: 'bg-emerald-500 text-white',
+      accentText: 'text-emerald-300',
+      accentBorder: 'border-emerald-500',
+      htmlFrontBg: 'linear-gradient(180deg, #022c22 0%, #0f172a 100%)',
+      htmlAccent: '#10b981',
+    },
+    slate: {
+      label: 'Royal Slate',
+      gradient: 'from-indigo-950 via-slate-900 to-slate-950',
+      badge: 'bg-indigo-500 text-white',
+      accentText: 'text-indigo-300',
+      accentBorder: 'border-indigo-400',
+      htmlFrontBg: 'linear-gradient(180deg, #1e1b4b 0%, #0f172a 100%)',
+      htmlAccent: '#6366f1',
+    },
+  }[cardTheme];
+
+  const filteredStudents = React.useMemo(() => {
+    return students.filter((s) => {
+      if (classFilter !== 'all' && s.classId !== classFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.id.toLowerCase().includes(q) ||
+          (s.rollNumber || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [students, classFilter, searchQuery]);
+
+  const handleCopyVerificationPayload = async () => {
+    if (!selectedStudent) return;
+    const payload = `EEP-VERIFIED | ID: ${selectedStudent.id} | Name: ${selectedStudent.name} | Class: ${selectedStudent.className} | Status: ${selectedStudent.status} | Session: ${settings.currentSession}`;
+    try {
+      await navigator.clipboard.writeText(payload);
+      setNotifyMessage({ type: 'success', text: 'Copied student ID verification payload!' });
+    } catch {
+      setNotifyMessage({ type: 'info', text: payload });
+    }
+  };
+
   const handlePrint = () => {
     window.print();
   };
@@ -85,12 +147,12 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #f1f5f9; display: flex; gap: 24px; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 24px; flex-wrap: wrap; }
   .card { width: 340px; height: 500px; border-radius: 18px; overflow: hidden; box-shadow: 0 20px 40px rgba(15,23,42,0.2); border: 2px solid #0f172a; display: flex; flex-direction: column; justify-content: space-between; padding: 22px; box-sizing: border-box; }
-  .front { background: linear-gradient(180deg, #0f172a 0%, #020617 100%); color: #ffffff; }
+  .front { background: ${themeConfig.htmlFrontBg}; color: #ffffff; }
   .back { background: #ffffff; color: #0f172a; }
   .brand { border-bottom: 1px solid #334155; padding-bottom: 12px; display: flex; align-items: center; gap: 10px; }
-  .badge { background: #f97316; color: #ffffff; padding: 4px 12px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: 1px; display: inline-block; margin-top: 10px; }
-  .photo { width: 104px; height: 104px; border-radius: 16px; object-fit: cover; border: 3px solid #f97316; margin: 0 auto 10px; display: block; background: #1e293b; }
-  .avatar { width: 104px; height: 104px; border-radius: 16px; border: 3px solid #f97316; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; background: #ea580c; color: #fff; font-size: 36px; font-weight: 900; }
+  .badge { background: ${themeConfig.htmlAccent}; color: #ffffff; padding: 4px 12px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: 1px; display: inline-block; margin-top: 10px; }
+  .photo { width: 104px; height: 104px; border-radius: 16px; object-fit: cover; border: 3px solid ${themeConfig.htmlAccent}; margin: 0 auto 10px; display: block; background: #1e293b; }
+  .avatar { width: 104px; height: 104px; border-radius: 16px; border: 3px solid ${themeConfig.htmlAccent}; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; background: ${themeConfig.htmlAccent}; color: #fff; font-size: 36px; font-weight: 900; }
   .info-box { background: rgba(30,41,59,0.7); border: 1px solid #334155; border-radius: 12px; padding: 12px; font-size: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; text-align: left; }
   .label { font-size: 9px; text-transform: uppercase; color: #94a3b8; font-weight: 700; display: block; }
   .val { font-weight: 700; color: #ffffff; }
@@ -222,6 +284,15 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
             )}
 
             <button
+              type="button"
+              onClick={handleCopyVerificationPayload}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Copy Verify Code</span>
+            </button>
+
+            <button
               onClick={handleDownloadIdCard}
               className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
             >
@@ -253,33 +324,73 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
         </div>
       ) : (
         <>
-          {/* Student Selector (If Admin) */}
-          {user?.role === 'admin' && !batchPrintMode && (
-            <div className="no-print bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Select Student:</span>
-              <select
-                value={selectedStudent?.id || ''}
-                onChange={(e) => {
-                  const found = students.find((s) => s.id === e.target.value);
-                  if (found) setSelectedStudent(found);
-                }}
-                className="py-1.5 px-3 text-xs sm:text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white flex-1 max-w-md font-semibold text-slate-800"
-              >
-                {students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.id}) - {s.className}
-                  </option>
-                ))}
-              </select>
+          {/* Search, Class Filter, Student Selector & Card Theme */}
+          <div className="no-print bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            {user?.role === 'admin' && (
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative min-w-[190px] flex-1 max-w-xs">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search student or ID..."
+                    className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                </div>
+                <select
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                  className="py-1.5 px-3 text-xs rounded-lg border border-slate-200 bg-white font-semibold"
+                >
+                  <option value="all">{t.allClasses}</option>
+                  {(settings.classes || []).map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                {!batchPrintMode && (
+                  <select
+                    value={selectedStudent?.id || ''}
+                    onChange={(e) => {
+                      const found = filteredStudents.find((s) => s.id === e.target.value);
+                      if (found) setSelectedStudent(found);
+                    }}
+                    className="py-1.5 px-3 text-xs rounded-lg border border-slate-200 bg-white flex-1 max-w-xs font-semibold text-slate-800"
+                  >
+                    {filteredStudents.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.id}) - {s.status}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 text-xs">
+              <Palette className="w-4 h-4 text-orange-500 shrink-0" />
+              <span className="font-bold text-slate-500">Theme:</span>
+              {(['navy', 'emerald', 'slate'] as const).map((th) => (
+                <button
+                  key={th}
+                  type="button"
+                  onClick={() => setCardTheme(th)}
+                  className={`px-2.5 py-1 rounded-lg font-bold capitalize ${
+                    cardTheme === th ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {th}
+                </button>
+              ))}
             </div>
-          )}
+          </div>
 
           {/* SINGLE CARD DISPLAY */}
           {!batchPrintMode && selectedStudent && (
             <div className="flex flex-col items-center justify-center py-6">
               <div className="printable-area w-full max-w-sm sm:max-w-md bg-white rounded-2xl shadow-2xl border-2 border-slate-800 overflow-hidden relative transition-all">
                 {cardSide === 'front' ? (
-                  <div className="flex flex-col h-[480px] sm:h-[500px] justify-between relative bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 text-white p-6">
+                  <div className={`flex flex-col h-[480px] sm:h-[500px] justify-between relative bg-gradient-to-b ${themeConfig.gradient} text-white p-6`}>
                     <div>
                       <div className="flex items-center justify-between pb-3 border-b border-slate-700/80">
                         <div className="flex items-center gap-2.5">
@@ -305,9 +416,12 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
                         </div>
                       </div>
 
-                      <div className="mt-2 text-center">
-                        <span className="px-3 py-0.5 rounded-full text-[10px] font-black tracking-widest uppercase bg-orange-500 text-white shadow-sm inline-block">
+                      <div className="mt-2 text-center flex items-center justify-center gap-1.5">
+                        <span className={`px-3 py-0.5 rounded-full text-[10px] font-black tracking-widest uppercase ${themeConfig.badge} shadow-sm inline-block`}>
                           STUDENT IDENTITY CARD • {settings.currentSession}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${selectedStudent.status === 'Active' ? 'bg-emerald-500 text-white' : 'bg-amber-500 text-white'}`}>
+                          {selectedStudent.status}
                         </span>
                       </div>
                     </div>
@@ -441,10 +555,10 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({ initialStudent }) 
           {/* BATCH PRINT MODE */}
           {batchPrintMode && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 py-4">
-              {students.map((student) => (
+              {filteredStudents.map((student) => (
                 <div
                   key={student.id}
-                  className="printable-area bg-gradient-to-b from-slate-900 to-slate-950 text-white rounded-2xl p-5 shadow-lg border border-slate-700 flex flex-col justify-between h-[360px]"
+                  className={`printable-area bg-gradient-to-b ${themeConfig.gradient} text-white rounded-2xl p-5 shadow-lg border border-slate-700 flex flex-col justify-between h-[360px]`}
                 >
                   <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                     <div className="flex items-center gap-2">

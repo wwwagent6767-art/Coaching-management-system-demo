@@ -107,6 +107,7 @@
         "parentEmail": { "type": "string", "maxLength": 200 },
         "parentOccupation": { "type": "string", "maxLength": 100 },
         "academicSession": { "type": "string", "maxLength": 40 },
+        "counselorNotes": { "type": "string", "maxLength": 1000 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -230,6 +231,7 @@
         "category": { "type": "string", "enum": ["General", "Exam", "Holiday", "Urgent", "Academic"] },
         "targetRole": { "type": "string", "enum": ["all", "students", "parents"] },
         "priority": { "type": "string", "enum": ["High", "Normal", "Urgent"] },
+        "pinned": { "type": "boolean" },
         "publishedBy": { "type": "string", "maxLength": 120 },
         "publishedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -401,6 +403,64 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "uid", "email", "displayName", "outcome", "attemptedAdminId", "adminIdValid", "createdAt"]
+    },
+    "InstituteTask": {
+      "title": "InstituteTask",
+      "description": "Admin follow-up tasks and operational checklist items",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["Follow-Up", "Academics", "Fees", "Admin"] },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Pending", "Completed"] },
+        "assignedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "status", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "StudentDoubt": {
+      "title": "StudentDoubt",
+      "description": "Academic doubt or faculty question submitted by student",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["Open", "Resolved"] },
+        "reply": { "type": "string", "maxLength": 1500 },
+        "repliedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentUid", "studentName", "classId", "subject", "question", "status", "createdAt", "updatedAt"]
+    },
+    "PtmRequest": {
+      "title": "PtmRequest",
+      "description": "Parent-Teacher Meeting or callback request",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "parentName": { "type": "string", "maxLength": 120 },
+        "parentEmail": { "type": "string", "maxLength": 200 },
+        "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "preferredDate": { "type": "string", "maxLength": 20 },
+        "mode": { "type": "string", "enum": ["In-Person", "Phone Call", "Video Call"] },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Confirmed", "Completed"] },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "parentUid", "parentName", "parentEmail", "studentId", "studentName", "preferredDate", "mode", "topic", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -479,6 +539,18 @@
     "/loginAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/LoginAttempt" },
       "description": "Login attempt logs for admin notifications and audit"
+    },
+    "/instituteTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/InstituteTask" },
+      "description": "Admin dashboard action tasks and follow-up checklist"
+    },
+    "/doubts/{doubtId}": {
+      "schema": { "$ref": "#/entities/StudentDoubt" },
+      "description": "Student doubt and faculty Q&A desk"
+    },
+    "/ptmRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PtmRequest" },
+      "description": "Parent-Teacher Meeting and callback scheduling requests"
     }
   }
 }

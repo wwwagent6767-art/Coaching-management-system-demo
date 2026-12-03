@@ -11,6 +11,7 @@ import {
   deleteFeeRecord,
   createNotification,
   triggerFileDownload,
+  bulkGenerateMonthlyFees,
 } from '@/lib/firestore-service';
 import {
   CreditCard,
@@ -29,6 +30,7 @@ import {
   BarChart3,
   MessageCircle,
   Mail,
+  Layers,
 } from 'lucide-react';
 
 interface FeeManagementProps {
@@ -52,6 +54,14 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
 
   // Modals
   const [showCollectModal, setShowCollectModal] = useState(isRecordFeeOpen);
+  const [showBulkGenerateModal, setShowBulkGenerateModal] = useState(false);
+  const [bulkMonth, setBulkMonth] = useState(
+    new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })
+  );
+  const [bulkDueDate, setBulkDueDate] = useState(
+    `${new Date().toISOString().slice(0, 8)}${String(settings?.feeDeadlineDay || 10).padStart(2, '0')}`
+  );
+  const [bulkClassFilter, setBulkClassFilter] = useState('all');
   const [selectedReceipt, setSelectedReceipt] = useState<FeeRecord | null>(null);
   const [collectBalanceFee, setCollectBalanceFee] = useState<FeeRecord | null>(null);
   const [balancePayAmount, setBalancePayAmount] = useState<number>(0);
@@ -259,20 +269,90 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
     }
     try {
       await Promise.all(
-        targets.map((f) =>
-          createNotification({
-            recipientRole: 'parents',
-            recipientEmail: f.parentEmail || '',
-            title: `Fee Due Reminder: ${f.month}`,
-            message: `Pending fee for ${f.studentName}: ${currency}${f.pendingAmount.toLocaleString()} (Due ${f.dueDate}).`,
-            type: 'fee',
-          })
-        )
+        targets.flatMap((f) => {
+          const calls = [
+            createNotification({
+              recipientRole: 'parents',
+              recipientEmail: f.parentEmail || '',
+              title: `Fee Due Reminder: ${f.month}`,
+              message: `Pending fee for ${f.studentName}: ${currency}${f.pendingAmount.toLocaleString()} (Due ${f.dueDate}).`,
+              type: 'fee',
+            }),
+          ];
+          if (f.studentEmail) {
+            calls.push(
+              createNotification({
+                recipientRole: 'direct',
+                recipientEmail: f.studentEmail,
+                title: `Fee Due Notice: ${f.month}`,
+                message: `Fee balance of ${currency}${f.pendingAmount.toLocaleString()} is due on ${f.dueDate} (Receipt ${f.receiptNumber}).`,
+                type: 'fee',
+              })
+            );
+          }
+          return calls;
+        })
       );
-      setNotifyMessage({ type: 'success', text: `${t.feeReminderSent} (${targets.length})` });
+      setNotifyMessage({ type: 'success', text: `${t.feeReminderSent} (${targets.length} accounts notified)` });
     } catch {
       setNotifyMessage({ type: 'error', text: 'Failed to send reminder' });
     }
+  };
+
+  const handleBulkGenerateInvoices = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const targetPool =
+      bulkClassFilter === 'all'
+        ? students
+        : students.filter((s) => s.classId === bulkClassFilter);
+    try {
+      setSaving(true);
+      const count = await bulkGenerateMonthlyFees({
+        students: targetPool,
+        existingFees: fees,
+        month: bulkMonth,
+        dueDate: bulkDueDate,
+        defaultMonthlyFee: 3000,
+        feeStructures: settings.feeStructures || [],
+        actorName: user.name,
+      });
+      if (count === 0) {
+        setNotifyMessage({ type: 'info', text: `All eligible active students already have an invoice for ${bulkMonth}.` });
+      } else {
+        setNotifyMessage({ type: 'success', text: `Generated ${count} monthly fee invoice(s) for ${bulkMonth}!` });
+      }
+      setShowBulkGenerateModal(false);
+      await loadFeeData();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to generate monthly invoices' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExportFeeLedgerCsv = () => {
+    const rows = [
+      ['Receipt #', 'Student ID', 'Student Name', 'Class', 'Billing Month', 'Due Date', 'Total', 'Discount', 'Paid', 'Pending', 'Status', 'Mode'],
+      ...filteredFees.map((f) => [
+        f.receiptNumber,
+        f.studentId,
+        f.studentName,
+        f.className,
+        f.month,
+        f.dueDate,
+        String(f.totalAmount),
+        String(f.discountAmount || 0),
+        String(f.paidAmount),
+        String(f.pendingAmount),
+        f.status,
+        f.paymentMode || 'Pending',
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    triggerFileDownload(`fee-ledger-${new Date().toISOString().slice(0, 10)}.csv`, URL.createObjectURL(blob));
+    setNotifyMessage({ type: 'success', text: `Exported ${filteredFees.length} fee ledger rows` });
   };
 
   const handleDownloadReceipt = (rec: FeeRecord) => {
@@ -410,6 +490,22 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
           {user?.role === 'admin' && (
             <>
               <button
+                onClick={handleExportFeeLedgerCsv}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 border border-slate-300"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                onClick={() => setShowBulkGenerateModal(true)}
+                className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1.5 border border-indigo-200"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Generate Monthly Invoices</span>
+              </button>
+
+              <button
                 onClick={() => handleSendReminder()}
                 className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 border border-slate-300"
               >
@@ -495,6 +591,43 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 lg:col-span-2">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Class-Wise Fee Recovery Breakdown</h3>
+            {fees.length === 0 ? (
+              <p className="text-xs text-slate-400 py-6 text-center">No class fee data available yet</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {Object.entries(
+                  fees.reduce<Record<string, { collected: number; pending: number; count: number }>>((acc, f) => {
+                    const key = f.className || 'Other';
+                    const cur = acc[key] || { collected: 0, pending: 0, count: 0 };
+                    cur.collected += f.paidAmount || 0;
+                    cur.pending += f.pendingAmount || 0;
+                    cur.count += 1;
+                    acc[key] = cur;
+                    return acc;
+                  }, {})
+                ).map(([cls, stat]) => {
+                  const tot = stat.collected + stat.pending;
+                  const pct = tot > 0 ? Math.round((stat.collected / tot) * 100) : 0;
+                  return (
+                    <div key={cls} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                      <p className="font-bold text-slate-900 truncate">{cls}</p>
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-emerald-700 font-bold">{currency}{stat.collected.toLocaleString()}</span>
+                        <span className="text-amber-600 font-semibold">Due {currency}{stat.pending.toLocaleString()}</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                        <div className="h-1.5 bg-emerald-600 rounded-full" style={{ width: `${pct}%` }} />
+                      </div>
+                      <p className="text-[10px] text-slate-500">{pct}% recovery • {stat.count} invoices</p>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1099,6 +1232,93 @@ export const FeeManagement: React.FC<FeeManagementProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* BULK MONTHLY INVOICE GENERATOR MODAL */}
+      {showBulkGenerateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-indigo-600" />
+                  Bulk Generate Monthly Invoices
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Auto-create pending fee dues for active students without duplicating existing bills
+                </p>
+              </div>
+              <button
+                onClick={() => setShowBulkGenerateModal(false)}
+                className="p-1 rounded hover:bg-slate-100 text-slate-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleBulkGenerateInvoices} className="space-y-3 mt-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Billing Month Label *</label>
+                <input
+                  type="text"
+                  required
+                  value={bulkMonth}
+                  onChange={(e) => setBulkMonth(e.target.value)}
+                  placeholder="e.g. December 2026"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Due Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={bulkDueDate}
+                  onChange={(e) => setBulkDueDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Target Class Scope</label>
+                <select
+                  value={bulkClassFilter}
+                  onChange={(e) => setBulkClassFilter(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value="all">All Active Classes ({students.filter((s) => s.status === 'Active').length} active)</option>
+                  {(settings.classes || []).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px]">
+                Uses each class&apos;s monthly tuition rate from Settings Fee Structure and skips students who already have an invoice for <strong>{bulkMonth}</strong>.
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkGenerateModal(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold disabled:opacity-50"
+                >
+                  {saving ? 'Generating...' : 'Generate Invoices'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

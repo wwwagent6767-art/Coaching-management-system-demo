@@ -49,9 +49,13 @@ export const Header: React.FC<HeaderProps> = ({
   const [selectedRoles, setSelectedRoles] = useState<Record<string, 'student' | 'parent' | 'admin'>>({});
   const [allowingNotifId, setAllowingNotifId] = useState<string | null>(null);
 
-  const handleAllowFromNotification = async (n: InAppNotification, requesterEmail: string) => {
+  const handleAllowFromNotification = async (
+    n: InAppNotification,
+    requesterEmail: string,
+    overrideRole?: 'student' | 'parent' | 'admin'
+  ) => {
     if (!user || user.role !== 'admin') return;
-    const chosenRole = selectedRoles[n.id] || 'student';
+    const chosenRole = overrideRole || selectedRoles[n.id] || 'student';
     try {
       setAllowingNotifId(n.id);
       await approvePendingLoginRequest({
@@ -237,31 +241,42 @@ export const Header: React.FC<HeaderProps> = ({
                               {isPendingLoginAlert && (
                                 <div
                                   onClick={(e) => e.stopPropagation()}
-                                  className="mt-2.5 pt-2 border-t border-slate-200/80 flex items-center gap-2"
+                                  className="mt-2.5 pt-2 border-t border-slate-200/80 space-y-1.5"
                                 >
-                                  <select
-                                    value={chosenRole}
-                                    onChange={(e) =>
-                                      setSelectedRoles((prev) => ({
-                                        ...prev,
-                                        [n.id]: e.target.value as 'student' | 'parent' | 'admin',
-                                      }))
-                                    }
-                                    disabled={allowingNotifId === n.id}
-                                    className="flex-1 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-800"
-                                  >
-                                    <option value="student">Role: Student</option>
-                                    <option value="parent">Role: Parent</option>
-                                    <option value="admin">Role: Admin</option>
-                                  </select>
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      value={chosenRole}
+                                      onChange={(e) =>
+                                        setSelectedRoles((prev) => ({
+                                          ...prev,
+                                          [n.id]: e.target.value as 'student' | 'parent' | 'admin',
+                                        }))
+                                      }
+                                      disabled={allowingNotifId === n.id}
+                                      className="flex-1 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-800"
+                                    >
+                                      <option value="student">Role: Student</option>
+                                      <option value="parent">Role: Parent</option>
+                                      <option value="admin">Role: Admin</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={allowingNotifId === n.id}
+                                      onClick={() => handleAllowFromNotification(n, extractedEmail)}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm disabled:opacity-50"
+                                    >
+                                      <UserPlus className="w-3 h-3" />
+                                      <span>{allowingNotifId === n.id ? 'Allowing...' : 'Allow'}</span>
+                                    </button>
+                                  </div>
                                   <button
                                     type="button"
                                     disabled={allowingNotifId === n.id}
-                                    onClick={() => handleAllowFromNotification(n, extractedEmail)}
-                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm disabled:opacity-50"
+                                    onClick={() => handleAllowFromNotification(n, extractedEmail, 'admin')}
+                                    className="w-full py-1 px-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 shadow-sm disabled:opacity-50"
                                   >
-                                    <UserPlus className="w-3 h-3" />
-                                    <span>{allowingNotifId === n.id ? 'Allowing...' : 'Allow'}</span>
+                                    <ShieldCheck className="w-3 h-3" />
+                                    <span>{allowingNotifId === n.id ? 'Promoting...' : 'Allow as Admin'}</span>
                                   </button>
                                 </div>
                               )}

@@ -33,6 +33,9 @@ import {
   UserProfile,
   RoleInvite,
   LoginAttempt,
+  InstituteTask,
+  StudentDoubt,
+  PtmRequest,
 } from './types';
 
 // Clean undefined fields before Firestore writes
@@ -414,6 +417,7 @@ export async function updateStudent(student: Student, actorName: string, actorUi
       parentEmail: cleanParentEmail,
       parentOccupation: student.parentOccupation,
       academicSession: student.academicSession,
+      counselorNotes: (student.counselorNotes || '').slice(0, 1000),
       updatedAt: serverTimestamp(),
     }));
 
@@ -888,6 +892,18 @@ export async function deleteAnnouncement(id: string): Promise<void> {
     await deleteDoc(doc(db, 'announcements', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function toggleAnnouncementPin(id: string, pinned: boolean): Promise<void> {
+  const path = `announcements/${id}`;
+  try {
+    await updateDoc(doc(db, 'announcements', id), {
+      pinned,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -1591,4 +1607,379 @@ export async function listLoginAttempts(): Promise<LoginAttempt[]> {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
+
+export async function deleteLoginAttempt(attemptId: string): Promise<void> {
+  const path = `loginAttempts/${attemptId}`;
+  try {
+    await deleteDoc(doc(db, 'loginAttempts', attemptId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteActivityLog(logId: string): Promise<void> {
+  const path = `activityLogs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'activityLogs', logId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// =========================================================================
+// Bulk Student & Fee Operations
+// =========================================================================
+export async function bulkUpdateStudentsBatch(params: {
+  studentIds: string[];
+  targetClassId?: string;
+  targetClassName?: string;
+  targetBatchId?: string;
+  targetBatchName?: string;
+  targetStatus?: Student['status'];
+  actorName: string;
+}): Promise<number> {
+  if (!params.studentIds.length) return 0;
+  try {
+    const batch = writeBatch(db);
+    for (const sid of params.studentIds) {
+      const updates: Record<string, any> = { updatedAt: serverTimestamp() };
+      if (params.targetClassId && params.targetClassName) {
+        updates.classId = params.targetClassId;
+        updates.className = params.targetClassName;
+      }
+      if (params.targetBatchId && params.targetBatchName) {
+        updates.batchId = params.targetBatchId;
+        updates.batchName = params.targetBatchName;
+      }
+      if (params.targetStatus) {
+        updates.status = params.targetStatus;
+      }
+      batch.update(doc(db, 'students', sid), updates);
+    }
+    await batch.commit();
+    await logActivity(
+      'student',
+      `Bulk Updated ${params.studentIds.length} Student(s)`,
+      [
+        params.targetClassName ? `Class -> ${params.targetClassName}` : '',
+        params.targetBatchName ? `Batch -> ${params.targetBatchName}` : '',
+        params.targetStatus ? `Status -> ${params.targetStatus}` : '',
+      ]
+        .filter(Boolean)
+        .join(' • ') || 'Batch update completed',
+      params.actorName
+    );
+    return params.studentIds.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'students');
+  }
+}
+
+export async function bulkGenerateMonthlyFees(params: {
+  students: Student[];
+  existingFees: FeeRecord[];
+  month: string;
+  dueDate: string;
+  defaultMonthlyFee: number;
+  feeStructures: InstituteSettings['feeStructures'];
+  actorName: string;
+}): Promise<number> {
+  const cleanMonth = params.month.trim().slice(0, 60);
+  if (!cleanMonth) return 0;
+  const targetStudents = params.students.filter((s) => s.status === 'Active');
+  const existingKeys = new Set(
+    params.existingFees.map((f) => `${f.studentId}__${(f.month || '').trim().toLowerCase()}`)
+  );
+
+  const toCreate = targetStudents.filter(
+    (s) => !existingKeys.has(`${s.id}__${cleanMonth.toLowerCase()}`)
+  );
+
+  if (toCreate.length === 0) return 0;
+
+  try {
+    const batch = writeBatch(db);
+    let idx = 0;
+    for (const stu of toCreate) {
+      idx += 1;
+      const id = generateSafeId('fee');
+      const receiptNumber = `REC-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}${idx}`;
+      const fs = params.feeStructures.find((f) => f.classId === stu.classId);
+      const tuition = fs?.tuitionFeeMonthly || params.defaultMonthlyFee || 3000;
+      batch.set(
+        doc(db, 'fees', id),
+        cleanPayload({
+          id,
+          receiptNumber,
+          studentId: stu.id,
+          studentName: stu.name.slice(0, 120),
+          studentEmail: (stu.email || '').toLowerCase(),
+          parentEmail: (stu.parentEmail || '').toLowerCase(),
+          classId: stu.classId,
+          className: stu.className,
+          batchName: stu.batchName,
+          title: `Monthly Tuition Fee - ${cleanMonth}`.slice(0, 150),
+          feeFrequency: 'Monthly',
+          month: cleanMonth,
+          dueDate: params.dueDate.slice(0, 20),
+          totalAmount: tuition,
+          paidAmount: 0,
+          discountAmount: 0,
+          pendingAmount: tuition,
+          status: 'Pending',
+          paymentMode: 'Pending',
+          tuitionFee: tuition,
+          examFee: 0,
+          studyMaterialFee: 0,
+          otherCharges: 0,
+          notes: 'Auto-generated monthly invoice',
+          collectedBy: params.actorName.slice(0, 120),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    await batch.commit();
+    await logActivity(
+      'fee',
+      `Generated ${toCreate.length} Monthly Invoice(s)`,
+      `Billing Cycle: ${cleanMonth}`,
+      params.actorName
+    );
+    return toCreate.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'fees');
+  }
+}
+
+// =========================================================================
+// Institute Tasks (Admin Checklist)
+// =========================================================================
+export async function listInstituteTasks(): Promise<InstituteTask[]> {
+  const path = 'instituteTasks';
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc')));
+    return snap.docs.map((d) => d.data() as InstituteTask);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createInstituteTask(params: {
+  title: string;
+  category: InstituteTask['category'];
+  dueDate?: string;
+  assignedBy: string;
+}): Promise<InstituteTask> {
+  const id = generateSafeId('task');
+  const path = `instituteTasks/${id}`;
+  try {
+    const payload = cleanPayload({
+      id,
+      title: params.title.trim().slice(0, 200),
+      category: params.category,
+      dueDate: (params.dueDate || '').trim().slice(0, 20),
+      status: 'Pending' as const,
+      assignedBy: params.assignedBy.slice(0, 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'instituteTasks', id), payload);
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as InstituteTask;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleInstituteTaskStatus(task: InstituteTask): Promise<void> {
+  const path = `instituteTasks/${task.id}`;
+  try {
+    await updateDoc(doc(db, 'instituteTasks', task.id), {
+      status: task.status === 'Pending' ? 'Completed' : 'Pending',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInstituteTask(taskId: string): Promise<void> {
+  const path = `instituteTasks/${taskId}`;
+  try {
+    await deleteDoc(doc(db, 'instituteTasks', taskId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// =========================================================================
+// Student Academic Doubts & Faculty Q&A
+// =========================================================================
+export async function listStudentDoubts(role: string, userEmail: string): Promise<StudentDoubt[]> {
+  const path = 'doubts';
+  try {
+    const clean = (userEmail || '').toLowerCase();
+    if (role === 'admin') {
+      const snap = await getDocs(collection(db, path));
+      return snap.docs.map((d) => d.data() as StudentDoubt);
+    }
+    const snap = await getDocs(query(collection(db, path), where('studentEmail', '==', clean)));
+    return snap.docs.map((d) => d.data() as StudentDoubt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createStudentDoubt(params: {
+  studentId: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail: string;
+  classId: string;
+  subject: string;
+  question: string;
+}): Promise<StudentDoubt> {
+  const id = generateSafeId('doubt');
+  const path = `doubts/${id}`;
+  try {
+    const payload = cleanPayload({
+      id,
+      studentId: params.studentId,
+      studentUid: params.studentUid,
+      studentName: params.studentName.slice(0, 120),
+      studentEmail: params.studentEmail.toLowerCase().slice(0, 200),
+      classId: params.classId.slice(0, 64),
+      subject: params.subject.trim().slice(0, 80),
+      question: params.question.trim().slice(0, 1200),
+      status: 'Open' as const,
+      reply: '',
+      repliedBy: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'doubts', id), payload);
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as StudentDoubt;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function replyToStudentDoubt(
+  doubtId: string,
+  reply: string,
+  repliedBy: string
+): Promise<void> {
+  const path = `doubts/${doubtId}`;
+  try {
+    await updateDoc(doc(db, 'doubts', doubtId), {
+      reply: reply.trim().slice(0, 1500),
+      repliedBy: repliedBy.slice(0, 120),
+      status: 'Resolved',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStudentDoubt(doubtId: string): Promise<void> {
+  const path = `doubts/${doubtId}`;
+  try {
+    await deleteDoc(doc(db, 'doubts', doubtId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// =========================================================================
+// Parent-Teacher Meeting (PTM) / Callback Requests
+// =========================================================================
+export async function listPtmRequests(role: string, userEmail: string): Promise<PtmRequest[]> {
+  const path = 'ptmRequests';
+  try {
+    const clean = (userEmail || '').toLowerCase();
+    if (role === 'admin') {
+      const snap = await getDocs(collection(db, path));
+      return snap.docs.map((d) => d.data() as PtmRequest);
+    }
+    const snap = await getDocs(query(collection(db, path), where('parentEmail', '==', clean)));
+    return snap.docs.map((d) => d.data() as PtmRequest);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createPtmRequest(params: {
+  parentUid: string;
+  parentName: string;
+  parentEmail: string;
+  studentId: string;
+  studentName: string;
+  preferredDate: string;
+  mode: PtmRequest['mode'];
+  topic: string;
+}): Promise<PtmRequest> {
+  const id = generateSafeId('ptm');
+  const path = `ptmRequests/${id}`;
+  try {
+    const payload = cleanPayload({
+      id,
+      parentUid: params.parentUid,
+      parentName: params.parentName.slice(0, 120),
+      parentEmail: params.parentEmail.toLowerCase().slice(0, 200),
+      studentId: params.studentId,
+      studentName: params.studentName.slice(0, 120),
+      preferredDate: params.preferredDate.slice(0, 20),
+      mode: params.mode,
+      topic: params.topic.trim().slice(0, 500),
+      status: 'Pending' as const,
+      adminNotes: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'ptmRequests', id), payload);
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as PtmRequest;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePtmRequestStatus(
+  requestId: string,
+  status: PtmRequest['status'],
+  adminNotes: string
+): Promise<void> {
+  const path = `ptmRequests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'ptmRequests', requestId), {
+      status,
+      adminNotes: adminNotes.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePtmRequest(requestId: string): Promise<void> {
+  const path = `ptmRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'ptmRequests', requestId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 

@@ -138,7 +138,7 @@ service cloud.firestore {
           'classId', 'className', 'batchId', 'batchName', 'phone', 'email',
           'address', 'admissionDate', 'status', 'photoUrl', 'emergencyContact',
           'fatherName', 'motherName', 'parentPhone', 'parentEmail', 'parentOccupation',
-          'academicSession', 'createdBy', 'createdAt', 'updatedAt'
+          'academicSession', 'counselorNotes', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidString(data.name, 1, 120) &&
@@ -163,6 +163,7 @@ service cloud.firestore {
         isOptionalString(data, 'parentEmail', 200) &&
         isOptionalString(data, 'parentOccupation', 100) &&
         isOptionalString(data, 'academicSession', 40) &&
+        isOptionalString(data, 'counselorNotes', 1000) &&
         isOptionalString(data, 'createdBy', 128) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -277,13 +278,14 @@ service cloud.firestore {
 
     function isValidAnnouncement(data) {
       return data.keys().hasAll(['id', 'title', 'content', 'category', 'targetRole', 'priority', 'publishedBy', 'publishedAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'title', 'content', 'category', 'targetRole', 'priority', 'publishedBy', 'publishedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'content', 'category', 'targetRole', 'priority', 'pinned', 'publishedBy', 'publishedAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidString(data.title, 1, 200) &&
         isValidString(data.content, 1, 3000) &&
         data.category in ['General', 'Exam', 'Holiday', 'Urgent', 'Academic'] &&
         data.targetRole in ['all', 'students', 'parents'] &&
         data.priority in ['High', 'Normal', 'Urgent'] &&
+        (!('pinned' in data) || data.pinned is bool) &&
         isValidString(data.publishedBy, 1, 120) &&
         data.publishedAt is timestamp &&
         data.updatedAt is timestamp;
@@ -444,6 +446,55 @@ service cloud.firestore {
         data.attemptedAdminId is bool &&
         data.adminIdValid is bool &&
         data.createdAt is timestamp;
+    }
+
+    function isValidInstituteTask(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'status', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'category', 'dueDate', 'status', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidString(data.title, 1, 200) &&
+        data.category in ['Follow-Up', 'Academics', 'Fees', 'Admin'] &&
+        isOptionalString(data, 'dueDate', 20) &&
+        data.status in ['Pending', 'Completed'] &&
+        isValidString(data.assignedBy, 1, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentDoubt(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentUid', 'studentName', 'classId', 'subject', 'question', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'studentUid', 'studentName', 'studentEmail', 'classId', 'subject', 'question', 'status', 'reply', 'repliedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.studentId) &&
+        isValidId(data.studentUid) &&
+        isValidString(data.studentName, 1, 120) &&
+        isOptionalString(data, 'studentEmail', 200) &&
+        isValidString(data.classId, 1, 64) &&
+        isValidString(data.subject, 1, 80) &&
+        isValidString(data.question, 1, 1200) &&
+        data.status in ['Open', 'Resolved'] &&
+        isOptionalString(data, 'reply', 1500) &&
+        isOptionalString(data, 'repliedBy', 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPtmRequest(data) {
+      return data.keys().hasAll(['id', 'parentUid', 'parentName', 'parentEmail', 'studentId', 'studentName', 'preferredDate', 'mode', 'topic', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'parentUid', 'parentName', 'parentEmail', 'studentId', 'studentName', 'preferredDate', 'mode', 'topic', 'status', 'adminNotes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.parentUid) &&
+        isValidString(data.parentName, 1, 120) &&
+        isValidString(data.parentEmail, 3, 200) &&
+        isValidId(data.studentId) &&
+        isValidString(data.studentName, 1, 120) &&
+        isValidString(data.preferredDate, 1, 20) &&
+        data.mode in ['In-Person', 'Phone Call', 'Video Call'] &&
+        isValidString(data.topic, 1, 500) &&
+        data.status in ['Pending', 'Confirmed', 'Completed'] &&
+        isOptionalString(data, 'adminNotes', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -855,6 +906,59 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['outcome']);
       allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    // Institute Tasks (Admin Operations Checklist)
+    match /instituteTasks/{taskId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(taskId) && isValidInstituteTask(incoming()) && incoming().id == taskId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(taskId) && isValidInstituteTask(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    // Student Academic Doubts & Faculty Replies
+    match /doubts/{doubtId} {
+      allow get: if isAdmin() || (isVerifiedUser() && isValidId(doubtId) && (existing().studentUid == request.auth.uid || existing().studentEmail == userEmail()));
+      allow list: if isAdmin() || (isVerifiedUser() && (existing().studentUid == request.auth.uid || existing().studentEmail == userEmail()));
+      allow create: if isVerifiedUser() &&
+        isValidId(doubtId) &&
+        isValidStudentDoubt(incoming()) &&
+        incoming().id == doubtId &&
+        incoming().studentUid == request.auth.uid &&
+        incoming().status == 'Open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(doubtId) &&
+        isValidStudentDoubt(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() || (isVerifiedUser() && isValidId(doubtId) && existing().studentUid == request.auth.uid);
+    }
+
+    // Parent-Teacher Meeting & Callback Requests
+    match /ptmRequests/{requestId} {
+      allow get: if isAdmin() || (isVerifiedUser() && isValidId(requestId) && (existing().parentUid == request.auth.uid || existing().parentEmail == userEmail()));
+      allow list: if isAdmin() || (isVerifiedUser() && (existing().parentUid == request.auth.uid || existing().parentEmail == userEmail()));
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidPtmRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().parentUid == request.auth.uid &&
+        incoming().parentEmail == userEmail() &&
+        incoming().status == 'Pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        isValidPtmRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().parentUid == existing().parentUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() || (isVerifiedUser() && isValidId(requestId) && existing().parentUid == request.auth.uid && existing().status == 'Pending');
     }
   }
 }

@@ -8,6 +8,7 @@ import {
   listAttendance,
   saveAttendanceBatch,
   markAbsenceNotified,
+  createNotification,
   triggerFileDownload,
 } from '@/lib/firestore-service';
 import {
@@ -22,6 +23,9 @@ import {
   X,
   BarChart3,
   Download,
+  Printer,
+  AlertTriangle,
+  Coffee,
 } from 'lucide-react';
 
 export const AttendanceManagement: React.FC = () => {
@@ -113,6 +117,37 @@ export const AttendanceManagement: React.FC = () => {
       return next;
     });
     setNotifyMessage({ type: 'info', text: 'Marked all visible students Present. Click Save Register to persist.' });
+  };
+
+  const handleMarkAllExcused = () => {
+    setAttendanceMap((prev) => {
+      const next = { ...prev };
+      filteredStudents.forEach((s) => {
+        next[s.id] = { status: 'Excused', remarks: prev[s.id]?.remarks || 'Institute Holiday / Excused' };
+      });
+      return next;
+    });
+    setNotifyMessage({ type: 'info', text: 'Marked all visible students Excused (Holiday). Click Save Register to persist.' });
+  };
+
+  const handleAlertLowAttendanceParent = async (row: {
+    student: Student;
+    pct: number;
+    total: number;
+    absent: number;
+  }) => {
+    try {
+      await createNotification({
+        recipientRole: 'parents',
+        recipientEmail: row.student.parentEmail || '',
+        title: `Low Attendance Warning: ${row.student.name}`,
+        message: `${row.student.name}'s attendance is ${row.pct}% (${row.absent} absence(s) out of ${row.total} recorded sessions). Please ensure regular batch attendance.`,
+        type: 'attendance',
+      });
+      setNotifyMessage({ type: 'success', text: `Low-attendance warning sent to ${row.student.name}'s parent!` });
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to send low-attendance alert' });
+    }
   };
 
   const handleSaveAttendance = async () => {
@@ -301,15 +336,35 @@ export const AttendanceManagement: React.FC = () => {
           </select>
         </div>
 
-        <div className="flex justify-end">
-          {viewMode === 'register' && user?.role === 'admin' ? (
+        <div className="no-print flex flex-wrap justify-end gap-2">
+          {viewMode === 'register' && (
             <button
-              onClick={handleMarkAllPresent}
-              className="w-full sm:w-auto px-4 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              type="button"
+              onClick={() => window.print()}
+              className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold flex items-center justify-center gap-1.5"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{t.markAllPresent}</span>
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print Sheet</span>
             </button>
+          )}
+          {viewMode === 'register' && user?.role === 'admin' ? (
+            <>
+              <button
+                type="button"
+                onClick={handleMarkAllExcused}
+                className="px-3 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <Coffee className="w-3.5 h-3.5" />
+                <span>Mark Holiday</span>
+              </button>
+              <button
+                onClick={handleMarkAllPresent}
+                className="px-4 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{t.markAllPresent}</span>
+              </button>
+            </>
           ) : viewMode === 'reports' ? (
             <button
               onClick={handleExportReport}
@@ -486,56 +541,97 @@ export const AttendanceManagement: React.FC = () => {
           </div>
         </>
       ) : (
-        /* WEEKLY / MONTHLY ATTENDANCE REPORT TABLE */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px] sm:text-xs">
-                <tr>
-                  <th className="py-3.5 px-4">Student</th>
-                  <th className="py-3.5 px-4">Class</th>
-                  <th className="py-3.5 px-4 text-center">Sessions Recorded</th>
-                  <th className="py-3.5 px-4 text-center">Present</th>
-                  <th className="py-3.5 px-4 text-center">Absent</th>
-                  <th className="py-3.5 px-4 text-center">Excused</th>
-                  <th className="py-3.5 px-4 text-right">Attendance %</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {reportRows.length === 0 ? (
+        /* WEEKLY / MONTHLY ATTENDANCE REPORT TABLE + LOW ATTENDANCE RADAR */
+        <div className="space-y-4">
+          {user?.role === 'admin' && reportRows.some((r) => r.total > 0 && r.pct < 75) && (
+            <div className="bg-red-50/70 border border-red-200 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs sm:text-sm font-black text-red-900 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600" />
+                  Low-Attendance Defaulter Radar (&lt;75%)
+                </h3>
+                <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                  {reportRows.filter((r) => r.total > 0 && r.pct < 75).length} Flagged
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {reportRows
+                  .filter((r) => r.total > 0 && r.pct < 75)
+                  .sort((a, b) => a.pct - b.pct)
+                  .map((r) => (
+                    <div
+                      key={r.student.id}
+                      className="bg-white rounded-xl p-3 border border-red-100 flex items-center justify-between gap-2 shadow-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{r.student.name}</p>
+                        <p className="text-[10px] text-slate-500">
+                          {r.student.className} • <strong className="text-red-600">{r.pct}%</strong> ({r.absent} absent)
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAlertLowAttendanceParent(r)}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold shrink-0 inline-flex items-center gap-1"
+                      >
+                        <Send className="w-3 h-3" /> Alert Parent
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold text-[10px] sm:text-xs">
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">No students to report</td>
+                    <th className="py-3.5 px-4">Student</th>
+                    <th className="py-3.5 px-4">Class</th>
+                    <th className="py-3.5 px-4 text-center">Sessions Recorded</th>
+                    <th className="py-3.5 px-4 text-center">Present</th>
+                    <th className="py-3.5 px-4 text-center">Absent</th>
+                    <th className="py-3.5 px-4 text-center">Excused</th>
+                    <th className="py-3.5 px-4 text-right">Attendance %</th>
                   </tr>
-                ) : (
-                  reportRows.map((row) => (
-                    <tr key={row.student.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-4 font-bold text-slate-900">
-                        {row.student.name}{' '}
-                        <span className="font-mono text-xs text-orange-600">({row.student.id})</span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">{row.student.className}</td>
-                      <td className="py-3 px-4 text-center font-semibold">{row.total}</td>
-                      <td className="py-3 px-4 text-center text-emerald-700 font-bold">{row.present}</td>
-                      <td className="py-3 px-4 text-center text-red-600 font-bold">{row.absent}</td>
-                      <td className="py-3 px-4 text-center text-blue-600 font-semibold">{row.excused}</td>
-                      <td className="py-3 px-4 text-right">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-xs font-black ${
-                            row.pct >= 75
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : row.total === 0
-                              ? 'bg-slate-100 text-slate-500'
-                              : 'bg-red-100 text-red-800'
-                          }`}
-                        >
-                          {row.total === 0 ? 'N/A' : `${row.pct}%`}
-                        </span>
-                      </td>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {reportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">No students to report</td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    reportRows.map((row) => (
+                      <tr key={row.student.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-bold text-slate-900">
+                          {row.student.name}{' '}
+                          <span className="font-mono text-xs text-orange-600">({row.student.id})</span>
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">{row.student.className}</td>
+                        <td className="py-3 px-4 text-center font-semibold">{row.total}</td>
+                        <td className="py-3 px-4 text-center text-emerald-700 font-bold">{row.present}</td>
+                        <td className="py-3 px-4 text-center text-red-600 font-bold">{row.absent}</td>
+                        <td className="py-3 px-4 text-center text-blue-600 font-semibold">{row.excused}</td>
+                        <td className="py-3 px-4 text-right">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-black ${
+                              row.pct >= 75
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : row.total === 0
+                                ? 'bg-slate-100 text-slate-500'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {row.total === 0 ? 'N/A' : `${row.pct}%`}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

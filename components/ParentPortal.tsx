@@ -2,7 +2,15 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '@/context/AppContext';
-import { Student, FeeRecord, AttendanceRecord, ExamResult, Homework, Announcement } from '@/lib/types';
+import {
+  Student,
+  FeeRecord,
+  AttendanceRecord,
+  ExamResult,
+  Homework,
+  Announcement,
+  PtmRequest,
+} from '@/lib/types';
 import {
   listStudents,
   listFees,
@@ -11,6 +19,11 @@ import {
   listHomeworks,
   listAnnouncements,
   updateFeePayment,
+  listPtmRequests,
+  createPtmRequest,
+  updatePtmRequestStatus,
+  deletePtmRequest,
+  triggerFileDownload,
   formatTimestamp,
 } from '@/lib/firestore-service';
 import {
@@ -22,6 +35,11 @@ import {
   ShieldCheck,
   X,
   Bell,
+  CalendarClock,
+  Download,
+  Send,
+  Trash2,
+  CalendarCheck,
 } from 'lucide-react';
 
 interface ParentPortalProps {
@@ -43,6 +61,12 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [ptmRequests, setPtmRequests] = useState<PtmRequest[]>([]);
+  const [ptmDate, setPtmDate] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
+  const [ptmMode, setPtmMode] = useState<PtmRequest['mode']>('In-Person');
+  const [ptmTopic, setPtmTopic] = useState('');
+  const [savingPtm, setSavingPtm] = useState(false);
+  const [ptmAdminNotes, setPtmAdminNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   const [payFeeModal, setPayFeeModal] = useState<FeeRecord | null>(null);
@@ -55,12 +79,13 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     if (!user) return;
     try {
       setLoading(true);
-      const [stuList, feeList, attList, resList, annList] = await Promise.all([
+      const [stuList, feeList, attList, resList, annList, ptmList] = await Promise.all([
         listStudents(user.role, user.email),
         listFees(user.role, user.email),
         listAttendance(user.role, user.email),
         listExamResults(user.role, user.email),
         listAnnouncements(user.role),
+        listPtmRequests(user.role, user.email).catch(() => [] as PtmRequest[]),
       ]);
 
       setStudents(stuList || []);
@@ -82,6 +107,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       setFees(childFees);
       setAttendanceRecords(childAtt);
       setExamResults(childRes);
+      setPtmRequests(
+        activeChild
+          ? (ptmList || []).filter((p) => p.studentId === activeChild.id || user.role === 'admin')
+          : ptmList || []
+      );
 
       if (activeChild) {
         const hwList = await listHomeworks(user.role === 'admin' ? 'parent' : user.role, activeChild.id);
@@ -130,12 +160,86 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     }
   };
 
+  const handleRequestPtm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !child || !ptmTopic.trim()) return;
+    try {
+      setSavingPtm(true);
+      await createPtmRequest({
+        parentUid: user.uid,
+        parentName: user.name,
+        parentEmail: user.email,
+        studentId: child.id,
+        studentName: child.name,
+        preferredDate: ptmDate,
+        mode: ptmMode,
+        topic: ptmTopic,
+      });
+      setPtmTopic('');
+      setNotifyMessage({ type: 'success', text: 'PTM / Callback request submitted!' });
+      await loadParentDashboard(child.id);
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to schedule PTM request' });
+    } finally {
+      setSavingPtm(false);
+    }
+  };
+
+  const handleUpdatePtmStatus = async (req: PtmRequest, status: PtmRequest['status']) => {
+    try {
+      await updatePtmRequestStatus(req.id, status, ptmAdminNotes[req.id] ?? req.adminNotes ?? '');
+      setNotifyMessage({ type: 'success', text: `PTM marked as ${status}` });
+      await loadParentDashboard(child?.id);
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to update PTM status' });
+    }
+  };
+
+  const handleDeletePtm = async (reqId: string) => {
+    try {
+      await deletePtmRequest(reqId);
+      setPtmRequests((prev) => prev.filter((r) => r.id !== reqId));
+      setNotifyMessage({ type: 'info', text: 'PTM request removed' });
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to remove PTM request' });
+    }
+  };
+
   const todayStr = new Date().toISOString().slice(0, 10);
   const todayRecord = attendanceRecords.find((r) => r.date === todayStr);
   const presentCount = attendanceRecords.filter((r) => r.status === 'Present' || r.status === 'Late').length;
   const attPct = attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : 0;
   const pendingFeeTotal = fees.reduce((acc, curr) => acc + (curr.pendingAmount || 0), 0);
   const currency = settings?.currencySymbol || '₹';
+
+  const handleDownloadChildSummary = () => {
+    if (!child) return;
+    const latestExam = examResults[0];
+    const lines = [
+      `${settings?.name || 'EXPERT EDUCATION POINT'} - STUDENT PROGRESS & FEE SUMMARY`,
+      `Generated: ${new Date().toLocaleDateString()}`,
+      `--------------------------------------------------`,
+      `Student: ${child.name} (${child.id}) • Roll: ${child.rollNumber}`,
+      `Class & Batch: ${child.className} | ${child.batchName}`,
+      `Guardian: ${child.fatherName || 'N/A'} (${child.parentPhone || child.phone})`,
+      ``,
+      `ATTENDANCE OVERVIEW:`,
+      `Cumulative Turnout: ${attPct}% (${presentCount}/${attendanceRecords.length} sessions)`,
+      `Today's Status: ${todayRecord?.status || 'Not Marked'}`,
+      ``,
+      `FEE CLEARANCE:`,
+      `Pending Balance: ${currency}${pendingFeeTotal.toLocaleString()}`,
+      `Total Invoices Recorded: ${fees.length}`,
+      ``,
+      `ACADEMIC PERFORMANCE:`,
+      latestExam
+        ? `Latest Exam (${latestExam.examName}): ${latestExam.percentage}% | Grade ${latestExam.grade} | Rank #${latestExam.rank}`
+        : `No examination results published yet.`,
+      child.counselorNotes ? `\nFACULTY COUNSELOR REMARKS:\n${child.counselorNotes}` : '',
+    ].filter(Boolean);
+    triggerFileDownload(`${child.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_Progress_Summary.txt`, '', lines.join('\n'));
+    setNotifyMessage({ type: 'success', text: 'Downloaded consolidated progress report!' });
+  };
 
   return (
     <div className="space-y-6">
@@ -209,13 +313,23 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               </div>
             </div>
 
-            <button
-              onClick={() => onOpenIdCard(child)}
-              className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shrink-0"
-            >
-              <Printer className="w-4 h-4" />
-              <span>View & Print ID Card</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadChildSummary}
+                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-bold flex items-center gap-2"
+              >
+                <Download className="w-4 h-4 text-orange-400" />
+                <span>Progress Report</span>
+              </button>
+              <button
+                onClick={() => onOpenIdCard(child)}
+                className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg"
+              >
+                <Printer className="w-4 h-4" />
+                <span>View & Print ID Card</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -378,6 +492,176 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Recent Attendance Timeline & Remarks */}
+      {child && (
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <CalendarCheck className="w-4 h-4 text-orange-500" /> Recent Attendance Timeline & Faculty Remarks
+            </h3>
+            <span className="text-xs text-slate-400">Latest {Math.min(10, attendanceRecords.length)} sessions</span>
+          </div>
+          {attendanceRecords.length === 0 ? (
+            <p className="text-xs text-slate-400 py-3">No attendance records logged yet.</p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              {[...attendanceRecords]
+                .sort((a, b) => b.date.localeCompare(a.date))
+                .slice(0, 10)
+                .map((rec) => (
+                  <div key={rec.id} className="p-2.5 rounded-xl border border-slate-100 bg-slate-50">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-mono font-bold text-[11px] text-slate-700">{rec.date}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
+                          rec.status === 'Present'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : rec.status === 'Absent'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {rec.status}
+                      </span>
+                    </div>
+                    {rec.remarks && <p className="text-[10px] text-slate-500 mt-1 truncate">{rec.remarks}</p>}
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Parent-Teacher Meeting (PTM) / Callback Scheduler */}
+      {child && (
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
+          <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-orange-500" /> PTM & Faculty Callback Scheduler
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Request an in-person review, phone callback, or video conference for {child.name}
+              </p>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[10px] font-bold">
+              {ptmRequests.length} Requests
+            </span>
+          </div>
+
+          <form onSubmit={handleRequestPtm} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
+            <input
+              type="date"
+              required
+              value={ptmDate}
+              onChange={(e) => setPtmDate(e.target.value)}
+              className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+            />
+            <select
+              value={ptmMode}
+              onChange={(e) => setPtmMode(e.target.value as PtmRequest['mode'])}
+              className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="In-Person">In-Person Meeting</option>
+              <option value="Phone Call">Phone Callback</option>
+              <option value="Video Call">Video Call</option>
+            </select>
+            <input
+              type="text"
+              required
+              value={ptmTopic}
+              onChange={(e) => setPtmTopic(e.target.value)}
+              placeholder="Discussion topic (e.g. Math test prep, fee plan)..."
+              className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-300"
+            />
+            <button
+              type="submit"
+              disabled={savingPtm}
+              className="sm:col-span-2 px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" /> {savingPtm ? 'Saving...' : 'Request'}
+            </button>
+          </form>
+
+          {ptmRequests.length > 0 && (
+            <div className="space-y-2">
+              {ptmRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">{req.preferredDate}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                        {req.mode}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          req.status === 'Confirmed'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : req.status === 'Completed'
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                    </div>
+                    <p className="text-slate-700 mt-1">{req.topic}</p>
+                    {req.adminNotes && (
+                      <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
+                        Institute Note: {req.adminNotes}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {user?.role === 'admin' && req.status === 'Pending' && (
+                      <>
+                        <input
+                          type="text"
+                          value={ptmAdminNotes[req.id] || ''}
+                          onChange={(e) => setPtmAdminNotes((p) => ({ ...p, [req.id]: e.target.value }))}
+                          placeholder="Slot / note..."
+                          className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] w-36"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleUpdatePtmStatus(req, 'Confirmed')}
+                          className="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-bold"
+                        >
+                          Confirm
+                        </button>
+                      </>
+                    )}
+                    {user?.role === 'admin' && req.status === 'Confirmed' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdatePtmStatus(req, 'Completed')}
+                        className="px-2.5 py-1 rounded bg-blue-600 text-white text-[11px] font-bold"
+                      >
+                        Complete
+                      </button>
+                    )}
+                    {(user?.role === 'admin' || req.parentUid === user?.uid) && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePtm(req.id)}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        title="Cancel Request"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Recent Announcements for Parents */}
       <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">

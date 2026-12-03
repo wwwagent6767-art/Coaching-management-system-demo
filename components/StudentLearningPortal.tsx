@@ -10,6 +10,7 @@ import {
   TimetableSlot,
   QuizQuestion,
   SubjectMark,
+  StudentDoubt,
 } from '@/lib/types';
 import {
   listStudents,
@@ -26,6 +27,10 @@ import {
   getTimetable,
   saveTimetable,
   listAttendance,
+  listStudentDoubts,
+  createStudentDoubt,
+  replyToStudentDoubt,
+  deleteStudentDoubt,
   readFileAsDataUrl,
   triggerFileDownload,
 } from '@/lib/firestore-service';
@@ -46,6 +51,11 @@ import {
   Upload,
   X,
   Save,
+  MessageSquare,
+  Search,
+  CheckCircle2,
+  TrendingUp,
+  Send,
 } from 'lucide-react';
 
 interface StudentLearningPortalProps {
@@ -59,7 +69,7 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
 }) => {
   const { t, user, linkedStudent, settings, setNotifyMessage } = useApp();
 
-  const [activeSubTab, setActiveSubTab] = useState<'overview' | 'timetable' | 'materials' | 'quizzes' | 'results'>('overview');
+  const [activeSubTab, setActiveSubTab] = useState<'overview' | 'timetable' | 'materials' | 'quizzes' | 'results' | 'doubts'>('overview');
   const [students, setStudents] = useState<Student[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(linkedStudent?.id || '');
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(linkedStudent);
@@ -70,9 +80,15 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
   const [timetable, setTimetable] = useState<TimetableSlot[]>([]);
   const [materials, setMaterials] = useState<StudyMaterial[]>([]);
   const [resourceFilter, setResourceFilter] = useState<'all' | 'PDF Notes' | 'Classwork' | 'Learning Resource'>('all');
+  const [materialSearch, setMaterialSearch] = useState('');
+  const [studiedMaterialIds, setStudiedMaterialIds] = useState<string[]>([]);
   const [quizzes, setQuizzes] = useState<OnlineQuiz[]>([]);
   const [results, setResults] = useState<ExamResult[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
+  const [doubts, setDoubts] = useState<StudentDoubt[]>([]);
+  const [doubtSubject, setDoubtSubject] = useState('Mathematics');
+  const [doubtQuestion, setDoubtQuestion] = useState('');
+  const [doubtReplies, setDoubtReplies] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -142,12 +158,13 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
     if (!user) return;
     try {
       setLoading(true);
-      const [stuList, matList, quizList, resList, attList] = await Promise.all([
+      const [stuList, matList, quizList, resList, attList, doubtList] = await Promise.all([
         listStudents(user.role, user.email),
         listStudyMaterials(),
         listQuizzes(user.role, user.email, user.uid),
         listExamResults(user.role, user.email),
         listAttendance(user.role, user.email),
+        listStudentDoubts(user.role, user.email).catch(() => [] as StudentDoubt[]),
       ]);
 
       setStudents(stuList);
@@ -176,6 +193,9 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
       setQuizzes(quizList || []);
       setResults(resList || []);
       setAttendanceRecords(attList || []);
+      setDoubts(
+        [...(doubtList || [])].sort((a, b) => (a.status === 'Open' ? -1 : 1) - (b.status === 'Open' ? -1 : 1))
+      );
 
       if (stuList.length > 0) {
         setResultForm((prev) => (prev.studentId ? prev : { ...prev, studentId: stuList[0].id }));
@@ -186,6 +206,30 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
       setLoading(false);
     }
   }, [user, linkedStudent?.id]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    try {
+      const saved = window.localStorage.getItem(`eep_studied_${user.uid}`);
+      if (saved) setStudiedMaterialIds(JSON.parse(saved));
+    } catch {
+      // ignore localStorage errors
+    }
+  }, [user?.uid]);
+
+  const toggleStudiedMaterial = (matId: string) => {
+    setStudiedMaterialIds((prev) => {
+      const next = prev.includes(matId) ? prev.filter((id) => id !== matId) : [...prev, matId];
+      if (user?.uid) {
+        try {
+          window.localStorage.setItem(`eep_studied_${user.uid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     loadData();
@@ -370,10 +414,72 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
     }
   };
 
+  const handleSubmitDoubt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !doubtQuestion.trim()) return;
+    try {
+      setSaving(true);
+      await createStudentDoubt({
+        studentId: selectedStudent?.id || user.studentId || user.uid,
+        studentUid: user.uid,
+        studentName: selectedStudent?.name || user.name,
+        studentEmail: user.email,
+        classId: selectedStudent?.classId || selectedClassId,
+        subject: doubtSubject,
+        question: doubtQuestion,
+      });
+      setDoubtQuestion('');
+      setNotifyMessage({ type: 'success', text: 'Doubt submitted to faculty desk!' });
+      await loadData();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to submit doubt' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReplyDoubt = async (doubtId: string) => {
+    if (!user) return;
+    const text = (doubtReplies[doubtId] || '').trim();
+    if (!text) return;
+    try {
+      setSaving(true);
+      await replyToStudentDoubt(doubtId, text, user.name);
+      setDoubtReplies((prev) => ({ ...prev, [doubtId]: '' }));
+      setNotifyMessage({ type: 'success', text: 'Reply posted & doubt marked resolved!' });
+      await loadData();
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to reply to doubt' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteDoubt = async (doubtId: string) => {
+    try {
+      await deleteStudentDoubt(doubtId);
+      setDoubts((prev) => prev.filter((d) => d.id !== doubtId));
+      setNotifyMessage({ type: 'info', text: 'Doubt entry deleted' });
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to delete doubt' });
+    }
+  };
+
   const filteredMaterials = materials.filter((m) => {
     if (resourceFilter !== 'all' && m.resourceType !== resourceFilter) return false;
-    if (user?.role === 'admin') return m.classId === selectedClassId || selectedClassId === 'all';
-    if (selectedStudent?.classId) return m.classId === selectedStudent.classId;
+    if (user?.role === 'admin') {
+      if (m.classId !== selectedClassId && selectedClassId !== 'all') return false;
+    } else if (selectedStudent?.classId && m.classId !== selectedStudent.classId) {
+      return false;
+    }
+    if (materialSearch.trim()) {
+      const q = materialSearch.toLowerCase();
+      return (
+        m.title.toLowerCase().includes(q) ||
+        m.subject.toLowerCase().includes(q) ||
+        (m.chapter || '').toLowerCase().includes(q)
+      );
+    }
     return true;
   });
 
@@ -386,6 +492,17 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
   const filteredResults = results.filter((r) =>
     user?.role === 'admin' && selectedStudent ? r.studentId === selectedStudent.id : true
   );
+
+  const quizAttempts = filteredQuizzes.map((q) => q.myAttempt).filter(Boolean);
+  const avgQuizPct =
+    quizAttempts.length > 0
+      ? Math.round(quizAttempts.reduce((acc, a) => acc + (a?.percentage || 0), 0) / quizAttempts.length)
+      : 0;
+  const avgExamPct =
+    filteredResults.length > 0
+      ? Math.round(filteredResults.reduce((acc, r) => acc + (r.percentage || 0), 0) / filteredResults.length)
+      : 0;
+  const openDoubtCount = doubts.filter((d) => d.status === 'Open').length;
 
   return (
     <div className="space-y-6">
@@ -480,9 +597,10 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
         {[
           { id: 'overview', label: 'Academic Overview', icon: Sparkles },
           { id: 'timetable', label: t.myTimetable, icon: Calendar },
-          { id: 'materials', label: 'Notes, Classwork & Resources', icon: FileText },
+          { id: 'materials', label: 'Notes & Resources', icon: FileText },
           { id: 'quizzes', label: t.onlineQuizzes, icon: HelpCircle },
           { id: 'results', label: t.myExamResults, icon: Award },
+          { id: 'doubts', label: `Doubt Q&A (${openDoubtCount})`, icon: MessageSquare },
         ].map((tab) => {
           const Icon = tab.icon;
           return (
@@ -504,44 +622,68 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
 
       {/* OVERVIEW */}
       {activeSubTab === 'overview' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold text-slate-500 uppercase">Attendance Health</span>
-              <span className="text-xs font-black text-emerald-600">{attendancePct}%</span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Attendance Health</span>
+                <span className="text-xs font-black text-emerald-600">{attendancePct}%</span>
+              </div>
+              <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden mb-2">
+                <div className="bg-emerald-500 h-2 rounded-full" style={{ width: `${attendancePct}%` }} />
+              </div>
+              <p className="text-[11px] text-slate-500">Minimum 75% attendance required for board eligibility.</p>
             </div>
-            <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden mb-2">
-              <div className="bg-emerald-500 h-2 rounded-full" style={{ width: `${attendancePct}%` }} />
-            </div>
-            <p className="text-[11px] text-slate-500">Minimum 75% attendance required for board eligibility.</p>
-          </div>
 
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold text-slate-500 uppercase">Online Tests & Quizzes</span>
-              <span className="text-xs font-bold text-orange-600">{filteredQuizzes.length} Available</span>
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Performance Analytics</span>
+                <TrendingUp className="w-4 h-4 text-orange-600" />
+              </div>
+              <p className="text-xl font-black text-slate-900">
+                {filteredResults.length > 0 ? `${avgExamPct}%` : `${avgQuizPct}%`}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Quiz Avg: <strong>{avgQuizPct}%</strong> ({quizAttempts.length} taken) • Studied:{' '}
+                <strong>{studiedMaterialIds.length}</strong> note(s)
+              </p>
             </div>
-            <p className="text-xs text-slate-600 mb-3">Practice timed quizzes with instant automated grading.</p>
-            <button
-              onClick={() => setActiveSubTab('quizzes')}
-              className="text-xs font-bold text-orange-600 hover:underline flex items-center gap-1"
-            >
-              Open Quizzes <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
 
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold text-slate-500 uppercase">Homework Portal</span>
-              <span className="text-xs font-bold text-blue-600">Active</span>
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Online Tests & Quizzes</span>
+                <span className="text-xs font-bold text-orange-600">{filteredQuizzes.length} Available</span>
+              </div>
+              <p className="text-xs text-slate-600 mb-3">Practice timed quizzes with instant automated grading.</p>
+              <button
+                onClick={() => setActiveSubTab('quizzes')}
+                className="text-xs font-bold text-orange-600 hover:underline flex items-center gap-1"
+              >
+                Open Quizzes <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <p className="text-xs text-slate-600 mb-3">Download assignments, submit solutions, and check grades.</p>
-            <button
-              onClick={onNavigateToHomework}
-              className="text-xs font-bold text-blue-600 hover:underline flex items-center gap-1"
-            >
-              Go to Homework Portal <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Homework & Doubts</span>
+                <span className="text-xs font-bold text-blue-600">{openDoubtCount} Open Doubts</span>
+              </div>
+              <p className="text-xs text-slate-600 mb-3">Submit homework or ask faculty questions directly.</p>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={onNavigateToHomework}
+                  className="text-xs font-bold text-blue-600 hover:underline flex items-center gap-1"
+                >
+                  Homework <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setActiveSubTab('doubts')}
+                  className="text-xs font-bold text-orange-600 hover:underline flex items-center gap-1"
+                >
+                  Ask Doubt <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -659,92 +801,128 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
       {/* STUDY MATERIALS, CLASSWORK & RESOURCES */}
       {activeSubTab === 'materials' && (
         <div className="space-y-4">
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">PDF Notes, Classwork & Learning Resources</h3>
-              <p className="text-xs text-slate-500">Downloadable chapter notes, classwork sheets, and revision booklets</p>
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">PDF Notes, Classwork & Learning Resources</h3>
+                <p className="text-xs text-slate-500">
+                  Studied {studiedMaterialIds.length} of {filteredMaterials.length} visible resource(s)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {(['all', 'PDF Notes', 'Classwork', 'Learning Resource'] as const).map((rt) => (
+                  <button
+                    key={rt}
+                    onClick={() => setResourceFilter(rt)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                      resourceFilter === rt ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {rt === 'all' ? 'All' : rt}
+                  </button>
+                ))}
+                {user?.role === 'admin' && (
+                  <button
+                    onClick={() => setShowMaterialModal(true)}
+                    className="px-3.5 py-1.5 rounded-xl bg-orange-600 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" /> Upload Resource
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {(['all', 'PDF Notes', 'Classwork', 'Learning Resource'] as const).map((rt) => (
-                <button
-                  key={rt}
-                  onClick={() => setResourceFilter(rt)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                    resourceFilter === rt ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {rt === 'all' ? 'All' : rt}
-                </button>
-              ))}
-              {user?.role === 'admin' && (
-                <button
-                  onClick={() => setShowMaterialModal(true)}
-                  className="px-3.5 py-1.5 rounded-xl bg-orange-600 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" /> Upload Resource
-                </button>
-              )}
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={materialSearch}
+                onChange={(e) => setMaterialSearch(e.target.value)}
+                placeholder="Search notes by title, subject, or chapter..."
+                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500"
+              />
             </div>
           </div>
 
           {filteredMaterials.length === 0 ? (
             <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-400">
-              No study materials or classwork uploaded yet.
+              No study materials or classwork matched your filter.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {filteredMaterials.map((mat) => (
-                <div key={mat.id} className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800 uppercase">
-                          {mat.subject}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
-                          {mat.resourceType}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-slate-400 font-mono">{mat.fileSize}</span>
-                    </div>
-                    <h4 className="text-sm font-bold text-slate-900">{mat.title}</h4>
-                    <p className="text-[11px] font-semibold text-orange-600 mt-0.5">{mat.chapter}</p>
-                    <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                      {mat.description}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-[10px] text-slate-400">Uploaded: {mat.uploadedAt}</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() =>
-                          triggerFileDownload(
-                            mat.fileName || `${mat.title}.txt`,
-                            mat.downloadDataUrl || '',
-                            `${mat.title}\nSubject: ${mat.subject}\nChapter: ${mat.chapter}\n\n${mat.description}`
-                          )
-                        }
-                        className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Download
-                      </button>
-                      {user?.role === 'admin' && (
+              {filteredMaterials.map((mat) => {
+                const isStudied = studiedMaterialIds.includes(mat.id);
+                return (
+                  <div
+                    key={mat.id}
+                    className={`bg-white rounded-2xl p-5 shadow-sm border flex flex-col justify-between ${
+                      isStudied ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800 uppercase">
+                            {mat.subject}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
+                            {mat.resourceType}
+                          </span>
+                        </div>
                         <button
-                          onClick={async () => {
-                            await deleteStudyMaterial(mat.id);
-                            setNotifyMessage({ type: 'success', text: 'Material deleted' });
-                            loadData();
-                          }}
-                          className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg"
+                          type="button"
+                          onClick={() => toggleStudiedMaterial(mat.id)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 border ${
+                            isStudied
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                          }`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <CheckCircle2 className="w-3 h-3" />
+                          {isStudied ? 'Studied' : 'Mark Studied'}
                         </button>
-                      )}
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-900">{mat.title}</h4>
+                      <p className="text-[11px] font-semibold text-orange-600 mt-0.5">
+                        {mat.chapter} • {mat.fileSize}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                        {mat.description}
+                      </p>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <span className="text-[10px] text-slate-400">Uploaded: {mat.uploadedAt}</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() =>
+                            triggerFileDownload(
+                              mat.fileName || `${mat.title}.txt`,
+                              mat.downloadDataUrl || '',
+                              `${mat.title}\nSubject: ${mat.subject}\nChapter: ${mat.chapter}\n\n${mat.description}`
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download
+                        </button>
+                        {user?.role === 'admin' && (
+                          <button
+                            onClick={async () => {
+                              await deleteStudyMaterial(mat.id);
+                              setNotifyMessage({ type: 'success', text: 'Material deleted' });
+                              loadData();
+                            }}
+                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -899,6 +1077,121 @@ export const StudentLearningPortal: React.FC<StudentLearningPortalProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ACADEMIC DOUBT & FACULTY Q&A DESK */}
+      {activeSubTab === 'doubts' && (
+        <div className="space-y-4">
+          {user?.role !== 'admin' && (
+            <form
+              onSubmit={handleSubmitDoubt}
+              className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 space-y-3 text-xs"
+            >
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Ask an Academic Doubt</h3>
+                <p className="text-xs text-slate-500">
+                  Post subject questions directly to institute faculty and receive answers in Firestore
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={doubtSubject}
+                  onChange={(e) => setDoubtSubject(e.target.value)}
+                  placeholder="Subject (e.g. Physics)"
+                  className="px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                />
+                <input
+                  type="text"
+                  required
+                  value={doubtQuestion}
+                  onChange={(e) => setDoubtQuestion(e.target.value)}
+                  placeholder="Describe your question or chapter topic..."
+                  className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-300"
+                />
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" /> Submit Doubt
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Doubt & Faculty Q&A Thread</h3>
+              <span className="text-xs text-slate-400">{doubts.length} Total</span>
+            </div>
+            {doubts.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">No academic doubts posted yet.</p>
+            ) : (
+              <div className="space-y-3">
+                {doubts.map((d) => (
+                  <div key={d.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-800 font-bold text-[10px]">
+                          {d.subject}
+                        </span>
+                        <span className="font-bold text-slate-800">{d.studentName}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            d.status === 'Resolved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {d.status}
+                        </span>
+                      </div>
+                      {(user?.role === 'admin' || d.studentUid === user?.uid) && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDoubt(d.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                          title="Delete Doubt"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-slate-900 font-medium">{d.question}</p>
+                    {d.reply ? (
+                      <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950">
+                        <span className="text-[10px] font-bold uppercase text-emerald-700 block">
+                          Faculty Reply ({d.repliedBy || 'Faculty'}):
+                        </span>
+                        <p className="mt-0.5">{d.reply}</p>
+                      </div>
+                    ) : user?.role === 'admin' ? (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={doubtReplies[d.id] || ''}
+                          onChange={(e) => setDoubtReplies((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                          placeholder="Write faculty answer & mark resolved..."
+                          className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleReplyDoubt(d.id)}
+                          disabled={saving}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                        >
+                          Reply & Resolve
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 italic">Awaiting faculty response...</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

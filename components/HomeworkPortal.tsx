@@ -9,6 +9,7 @@ import {
   deleteHomework,
   submitHomeworkSolution,
   gradeHomeworkSubmission,
+  createNotification,
   readFileAsDataUrl,
   triggerFileDownload,
 } from '@/lib/firestore-service';
@@ -23,6 +24,8 @@ import {
   Trash2,
   Edit2,
   X,
+  Search,
+  BellRing,
 } from 'lucide-react';
 
 interface HomeworkPortalProps {
@@ -40,6 +43,8 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [classFilter, setClassFilter] = useState('all');
+  const [deadlineFilter, setDeadlineFilter] = useState<'all' | 'upcoming' | 'overdue'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const classes = settings.classes || [];
   const batches = settings.batches || [];
@@ -111,12 +116,23 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
     loadHomeworks();
   }, [loadHomeworks]);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+
   const visibleHomeworks = homeworks.filter((hw) => {
     if (user?.role === 'admin') {
-      return classFilter === 'all' || hw.classId === classFilter;
+      if (classFilter !== 'all' && hw.classId !== classFilter) return false;
+    } else if (linkedStudent?.classId) {
+      if (hw.classId !== linkedStudent.classId) return false;
     }
-    if (linkedStudent?.classId) {
-      return hw.classId === linkedStudent.classId;
+    if (deadlineFilter === 'upcoming' && hw.dueDate < todayIso) return false;
+    if (deadlineFilter === 'overdue' && hw.dueDate >= todayIso) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      return (
+        hw.title.toLowerCase().includes(q) ||
+        hw.subject.toLowerCase().includes(q) ||
+        hw.className.toLowerCase().includes(q)
+      );
     }
     return true;
   });
@@ -252,6 +268,38 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
     }
   };
 
+  const handleSendDueReminder = async (hw: Homework) => {
+    try {
+      await createNotification({
+        recipientRole: 'students',
+        recipientEmail: '',
+        title: `Homework Reminder: ${hw.subject}`,
+        message: `"${hw.title}" (${hw.className}) is due on ${hw.dueDate}. Please upload your completed work.`,
+        type: 'homework',
+      });
+      setNotifyMessage({ type: 'success', text: `Due-date reminder broadcasted to students for "${hw.title}"` });
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to send homework reminder' });
+    }
+  };
+
+  const handleExportSubmissionsCsv = (hw: Homework) => {
+    const subs = hw.submissions || [];
+    const header = 'Student ID,Student Name,Status,Grade,Submitted At,Notes,Feedback\n';
+    const lines = subs
+      .map(
+        (s) =>
+          `"${s.studentId}","${s.studentName}","${s.status}","${s.grade || ''}","${s.submittedAt || ''}","${(s.notes || '').replace(/"/g, '""')}","${(s.feedback || '').replace(/"/g, '""')}"`
+      )
+      .join('\n');
+    triggerFileDownload(
+      `${hw.subject}_${hw.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_Submissions.csv`,
+      '',
+      header + lines
+    );
+    setNotifyMessage({ type: 'success', text: `Exported ${subs.length} submission row(s)` });
+  };
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -283,10 +331,35 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
         )}
       </div>
 
-      {/* Admin Class Filter */}
-      {user?.role === 'admin' && (
-        <div className="flex items-center gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Class Filter:</span>
+      {/* Search, Deadline Status & Class Filter Toolbar */}
+      <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search assignment title or subject..."
+            className="w-full pl-9 pr-3 py-1.5 text-xs sm:text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-orange-500"
+          />
+        </div>
+
+        <div className="flex rounded-lg border border-slate-200 overflow-hidden text-xs font-bold shrink-0">
+          {(['all', 'upcoming', 'overdue'] as const).map((status) => (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setDeadlineFilter(status)}
+              className={`px-3 py-1.5 capitalize ${
+                deadlineFilter === status ? 'bg-orange-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {status}
+            </button>
+          ))}
+        </div>
+
+        {user?.role === 'admin' && (
           <select
             value={classFilter}
             onChange={(e) => setClassFilter(e.target.value)}
@@ -297,8 +370,8 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </select>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Homework Cards List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -407,6 +480,13 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
                         Submissions: <span className="font-bold text-orange-600">{hw.submissions?.length || 0}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => handleSendDueReminder(hw)}
+                          className="p-1.5 rounded-lg hover:bg-amber-50 text-amber-600"
+                          title="Send Due Date Reminder to Students"
+                        >
+                          <BellRing className="w-4 h-4" />
+                        </button>
                         <button
                           onClick={() => {
                             setReviewingHw(hw);
@@ -683,9 +763,20 @@ export const HomeworkPortal: React.FC<HomeworkPortalProps> = ({
                 <h3 className="text-base font-bold text-slate-900">Review Student Submissions</h3>
                 <p className="text-xs text-slate-500">{reviewingHw.title}</p>
               </div>
-              <button onClick={() => setReviewingHw(null)} className="p-1 rounded text-slate-400">
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {reviewingHw.submissions && reviewingHw.submissions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleExportSubmissionsCsv(reviewingHw)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600" /> Export CSV
+                  </button>
+                )}
+                <button onClick={() => setReviewingHw(null)} className="p-1 rounded text-slate-400">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {!reviewingHw.submissions || reviewingHw.submissions.length === 0 ? (

@@ -8,6 +8,7 @@ import {
   AttendanceRecord,
   Announcement,
   ActivityLog,
+  InstituteTask,
 } from '@/lib/types';
 import {
   listStudents,
@@ -18,6 +19,11 @@ import {
   markAbsenceNotified,
   createNotification,
   formatTimestamp,
+  listInstituteTasks,
+  createInstituteTask,
+  toggleInstituteTaskStatus,
+  deleteInstituteTask,
+  triggerFileDownload,
 } from '@/lib/firestore-service';
 import {
   Users,
@@ -40,6 +46,11 @@ import {
   Sparkles,
   BarChart3,
   RefreshCw,
+  Download,
+  ListTodo,
+  Plus,
+  Trash2,
+  Layers,
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -62,6 +73,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [activities, setActivities] = useState<ActivityLog[]>([]);
+  const [tasks, setTasks] = useState<InstituteTask[]>([]);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskCategory, setNewTaskCategory] = useState<InstituteTask['category']>('Follow-Up');
+  const [newTaskDueDate, setNewTaskDueDate] = useState('');
+  const [savingTask, setSavingTask] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -70,12 +86,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!user || user.role !== 'admin') return;
     try {
       setLoading(true);
-      const [stuList, feeList, attList, annList, actList] = await Promise.all([
+      const [stuList, feeList, attList, annList, actList, taskList] = await Promise.all([
         listStudents('admin', user.email),
         listFees('admin', user.email),
         listAttendance('admin', user.email),
         listAnnouncements('admin'),
         getActivityLogs().catch(() => [] as ActivityLog[]),
+        listInstituteTasks().catch(() => [] as InstituteTask[]),
       ]);
 
       setStudents(stuList || []);
@@ -85,6 +102,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       safeAnnList.sort((a, b) => (b.publishedAt?.seconds || 0) - (a.publishedAt?.seconds || 0));
       setAnnouncements(safeAnnList.slice(0, 4));
       setActivities(actList || []);
+      setTasks(taskList || []);
     } catch (err) {
       console.error('Failed to load dashboard data:', err);
       setNotifyMessage({ type: 'error', text: 'Failed to load live Firestore dashboard metrics' });
@@ -149,6 +167,116 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const batchBreakdown = React.useMemo(() => {
+    const map = new Map<string, { active: number; total: number }>();
+    for (const b of settings?.batches || []) {
+      map.set(b.name, { active: 0, total: 0 });
+    }
+    for (const s of students) {
+      const key = s.batchName || 'Unassigned';
+      const cur = map.get(key) || { active: 0, total: 0 };
+      cur.total += 1;
+      if (s.status === 'Active') cur.active += 1;
+      map.set(key, cur);
+    }
+    return Array.from(map.entries());
+  }, [students, settings?.batches]);
+
+  const defaulterFees = React.useMemo(
+    () =>
+      fees
+        .filter((f) => f.pendingAmount > 0)
+        .sort((a, b) => (b.pendingAmount || 0) - (a.pendingAmount || 0))
+        .slice(0, 5),
+    [fees]
+  );
+
+  const handleAddTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !newTaskTitle.trim()) return;
+    try {
+      setSavingTask(true);
+      const created = await createInstituteTask({
+        title: newTaskTitle,
+        category: newTaskCategory,
+        dueDate: newTaskDueDate,
+        assignedBy: user.name,
+      });
+      setTasks((prev) => [created, ...prev]);
+      setNewTaskTitle('');
+      setNewTaskDueDate('');
+      setNotifyMessage({ type: 'success', text: 'Task added to institute operations checklist' });
+    } catch (err: any) {
+      setNotifyMessage({ type: 'error', text: err?.message || 'Failed to add task' });
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
+  const handleToggleTask = async (task: InstituteTask) => {
+    try {
+      await toggleInstituteTaskStatus(task);
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === task.id
+            ? { ...item, status: item.status === 'Pending' ? 'Completed' : 'Pending' }
+            : item
+        )
+      );
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to update task status' });
+    }
+  };
+
+  const handleDeleteTask = async (taskId: string) => {
+    try {
+      await deleteInstituteTask(taskId);
+      setTasks((prev) => prev.filter((item) => item.id !== taskId));
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to delete task' });
+    }
+  };
+
+  const handleExportExecutiveCsv = () => {
+    const rows = [
+      ['Metric', 'Value'],
+      ['Institute', settings?.name || 'EXPERT EDUCATION POINT'],
+      ['Academic Session', settings?.currentSession || '2026-2027'],
+      ['Report Date', todayStr],
+      ['Total Registered Students', String(students.length)],
+      ['Active Students', String(activeStudents.length)],
+      ['Present Today', String(presentToday)],
+      ['Absent Today', String(absentToday)],
+      ['Total Fee Collected', `${currency}${totalCollected}`],
+      ['Total Pending Dues', `${currency}${totalPending}`],
+      ['Collection Rate', `${collectionRate}%`],
+      ['Open Operations Tasks', String(tasks.filter((tk) => tk.status === 'Pending').length)],
+      [],
+      ['Batch Name', 'Active Students', 'Total Enrolled'],
+      ...batchBreakdown.map(([batchName, counts]) => [batchName, String(counts.active), String(counts.total)]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    triggerFileDownload(`executive-digest-${todayStr}.csv`, url);
+    setNotifyMessage({ type: 'success', text: 'Executive digest CSV exported' });
+  };
+
+  const handleNotifySingleDefaulter = async (fee: FeeRecord) => {
+    try {
+      await createNotification({
+        recipientRole: 'direct',
+        recipientEmail: fee.parentEmail || fee.studentEmail || '',
+        title: `Urgent Fee Reminder: ${fee.month}`,
+        message: `Dear Parent, pending fee of ${currency}${fee.pendingAmount.toLocaleString()} for ${fee.studentName} (Due ${fee.dueDate}, Receipt ${fee.receiptNumber}) awaits settlement.`,
+        type: 'fee',
+      });
+      setNotifyMessage({ type: 'success', text: `Fee reminder sent for ${fee.studentName}` });
+    } catch {
+      setNotifyMessage({ type: 'error', text: 'Failed to send individual fee reminder' });
+    }
+  };
+
   const handleSendFeeReminders = async () => {
     const pendingList = fees.filter((f) => f.pendingAmount > 0);
     if (pendingList.length === 0) {
@@ -203,6 +331,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               title="Refresh Dashboard"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              onClick={handleExportExecutiveCsv}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Export Digest CSV</span>
             </button>
             <button
               onClick={handleSendFeeReminders}
@@ -471,6 +606,188 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Three New Simple-SaaS Operational Panels: Batch Occupancy, Defaulter Queue & Task Checklist */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* 1. Batch-Wise Occupancy & Capacity Tracker */}
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-indigo-600" />
+              Batch Occupancy Tracker
+            </h3>
+            <span className="text-[11px] text-slate-400 font-semibold">Target: 40/batch</span>
+          </div>
+          {batchBreakdown.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">No batches configured yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {batchBreakdown.map(([batchName, counts]) => {
+                const cap = 40;
+                const pct = Math.min(100, Math.round((counts.active / cap) * 100));
+                return (
+                  <div key={batchName} className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 truncate">{batchName}</span>
+                      <span className="font-mono font-bold text-indigo-700 shrink-0">
+                        {counts.active}/{cap} Active
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className={`h-2 rounded-full ${pct >= 85 ? 'bg-red-500' : 'bg-indigo-600'}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 2. Fee Defaulter Follow-Up Queue */}
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600" />
+              Fee Follow-Up Queue
+            </h3>
+            <button
+              onClick={() => onNavigate('fees')}
+              className="text-xs font-bold text-orange-600 hover:underline"
+            >
+              Open Ledger
+            </button>
+          </div>
+          {defaulterFees.length === 0 ? (
+            <div className="py-6 text-center text-xs text-emerald-700 bg-emerald-50 rounded-xl border border-emerald-200 font-semibold">
+              Zero pending fee balances!
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {defaulterFees.map((f) => (
+                <div key={f.id} className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 truncate">{f.studentName}</p>
+                    <p className="text-[11px] text-amber-800 font-semibold">
+                      Due {currency}{f.pendingAmount.toLocaleString()} • {f.month}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => handleNotifySingleDefaulter(f)}
+                      className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 hover:bg-amber-100 text-[10px] font-bold"
+                    >
+                      Notify
+                    </button>
+                    <button
+                      onClick={onOpenRecordFee}
+                      className="px-2 py-1 rounded-lg bg-orange-600 text-white hover:bg-orange-500 text-[10px] font-bold"
+                    >
+                      Collect
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Persistent Institute Operations Checklist */}
+        <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <ListTodo className="w-4 h-4 text-orange-600" />
+              Operations Task Checklist
+            </h3>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+              {tasks.filter((tk) => tk.status === 'Pending').length} Open
+            </span>
+          </div>
+
+          <form onSubmit={handleAddTask} className="flex flex-col gap-2 mb-3">
+            <input
+              type="text"
+              required
+              value={newTaskTitle}
+              onChange={(e) => setNewTaskTitle(e.target.value)}
+              placeholder="Add follow-up task (e.g. Call absent parents)..."
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+            />
+            <div className="flex items-center gap-2">
+              <select
+                value={newTaskCategory}
+                onChange={(e) => setNewTaskCategory(e.target.value as InstituteTask['category'])}
+                className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] bg-white font-semibold"
+              >
+                <option value="Follow-Up">Follow-Up</option>
+                <option value="Academics">Academics</option>
+                <option value="Fees">Fees</option>
+                <option value="Admin">Admin</option>
+              </select>
+              <input
+                type="date"
+                value={newTaskDueDate}
+                onChange={(e) => setNewTaskDueDate(e.target.value)}
+                className="px-2 py-1 rounded-lg border border-slate-200 text-[11px]"
+              />
+              <button
+                type="submit"
+                disabled={savingTask}
+                className="ml-auto px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+              >
+                <Plus className="w-3 h-3" /> Add
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2 max-h-52 overflow-y-auto">
+            {tasks.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 text-center">No operational tasks yet.</p>
+            ) : (
+              tasks.map((tk) => (
+                <div
+                  key={tk.id}
+                  className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                    tk.status === 'Completed'
+                      ? 'bg-slate-50 border-slate-100 opacity-70'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleTask(tk)}
+                    className="flex items-start gap-2 text-left flex-1 min-w-0"
+                  >
+                    <CheckCircle2
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        tk.status === 'Completed' ? 'text-emerald-600' : 'text-slate-300'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className={`font-semibold text-slate-800 ${tk.status === 'Completed' ? 'line-through text-slate-400' : ''}`}>
+                        {tk.title}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {tk.category}{tk.dueDate ? ` • Due ${tk.dueDate}` : ''}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTask(tk.id)}
+                    className="p-1 text-slate-400 hover:text-red-600 shrink-0"
+                    title="Delete task"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
 

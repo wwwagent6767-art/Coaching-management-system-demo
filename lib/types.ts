@@ -47,6 +47,7 @@ export interface Student {
   parentEmail: string;
   parentOccupation: string;
   academicSession: string;
+  counselorNotes?: string;
   createdBy?: string;
   createdAt?: any;
   updatedAt?: any;
@@ -194,6 +195,7 @@ export interface Announcement {
   category: 'General' | 'Exam' | 'Holiday' | 'Urgent' | 'Academic';
   targetRole: 'all' | 'students' | 'parents';
   priority: 'High' | 'Normal' | 'Urgent';
+  pinned?: boolean;
   publishedBy: string;
   publishedAt: any;
   updatedAt?: any;
@@ -351,3 +353,47 @@ export interface LoginAttempt {
   adminIdValid: boolean;
   createdAt: any;
 }
+
+export interface InstituteTask {
+  id: string;
+  title: string;
+  category: 'Follow-Up' | 'Academics' | 'Fees' | 'Admin';
+  dueDate?: string;
+  status: 'Pending' | 'Completed';
+  assignedBy: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface StudentDoubt {
+  id: string;
+  studentId: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail?: string;
+  classId: string;
+  subject: string;
+  question: string;
+  status: 'Open' | 'Resolved';
+  reply?: string;
+  repliedBy?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface PtmRequest {
+  id: string;
+  parentUid: string;
+  parentName: string;
+  parentEmail: string;
+  studentId: string;
+  studentName: string;
+  preferredDate: string;
+  mode: 'In-Person' | 'Phone Call' | 'Video Call';
+  topic: string;
+  status: 'Pending' | 'Confirmed' | 'Completed';
+  adminNotes?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
